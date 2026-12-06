@@ -42,6 +42,10 @@ fun NewTabDashboard(
     onQuickLaunch: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val device = profile.resolvedDevicePreset
+    val batteryPct = (profile.batteryLevel * 100).toInt()
+    val batteryLabel = if (profile.batteryCharging) "$batteryPct% (Charging)" else "$batteryPct%"
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -56,7 +60,7 @@ fun NewTabDashboard(
                 .fillMaxWidth()
                 .liquidGlass(shape = RoundedCornerShape(28.dp))
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -74,7 +78,7 @@ fun NewTabDashboard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "IDENTITY STATUS",
+                        text = "IDENTITY STATUS V2",
                         style = TabularMonoStyle.copy(
                             color = MonolithPalette.SystemGray,
                             letterSpacing = 1.2.sp
@@ -123,11 +127,14 @@ fun NewTabDashboard(
 
             HorizontalDivider(color = MonolithPalette.SubtleDivider)
 
+            SpecRow("Device", "${device.label} (${device.model})")
+            SpecRow("Display", "${profile.screenWidth}x${profile.screenHeight}  •  ${profile.devicePixelRatio}x")
+            SpecRow("Routing", profile.proxySummary)
             SpecRow("Locale", profile.primaryLocale)
-            SpecRow("User-Agent", profile.resolvedUaPreset.label)
-            SpecRow("Hardware", "${profile.hardwareConcurrency} Cores  •  ${profile.deviceMemory} GB RAM")
-            SpecRow("Coordinates", "%.4f, %.4f".format(profile.latitude, profile.longitude))
-            SpecRow("Canvas Seed", "0x${profile.canvasSeed.toString(16).uppercase()}")
+            SpecRow("Hardware", "${profile.hardwareConcurrency} Cores  •  ${profile.deviceMemory} GB")
+            SpecRow("Battery", batteryLabel)
+            SpecRow("Isolation", "WebRTC Off  •  Sensors Off")
+            SpecRow("Seed", "0x${profile.canvasSeed.toString(16).uppercase()}")
         }
 
         // Quick-Launch Diagnostics & Private Search Chips
