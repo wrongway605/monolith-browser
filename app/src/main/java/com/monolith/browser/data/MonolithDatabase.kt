@@ -9,6 +9,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.monolith.browser.security.DatabaseKeyManager
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -51,18 +52,29 @@ abstract class MonolithDatabase : RoomDatabase() {
     abstract fun cookieVaultDao(): CookieVaultDao
 
     companion object {
-        @Volatile private var INSTANCE: MonolithDatabase? = null
+        const val DB_NAME = "monolith_vault.db"
+
+        @Volatile
+        private var INSTANCE: MonolithDatabase? = null
 
         fun getInstance(context: Context): MonolithDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     MonolithDatabase::class.java,
-                    "monolith_vault.db"
+                    DB_NAME
                 )
+                    .openHelperFactory(DatabaseKeyManager.createSqlCipherFactory(context.applicationContext))
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
             }
+
+        fun closeInstance() {
+            synchronized(this) {
+                INSTANCE?.close()
+                INSTANCE = null
+            }
+        }
     }
 }
