@@ -38,10 +38,12 @@ fun SecurityLevelSheet(
     currentLevel: SecurityLevel,
     trackerBlockerEnabled: Boolean,
     flagSecureEnabled: Boolean,
+    googleModeEnabled: Boolean,
     blockedCount: Int,
     onSelectLevel: (SecurityLevel) -> Unit,
     onToggleTrackerBlocker: () -> Unit,
     onToggleFlagSecure: () -> Unit,
+    onToggleGoogleMode: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -130,6 +132,13 @@ fun SecurityLevelSheet(
                 subtitle = "Block screenshots and hide Recent Apps preview",
                 checked = flagSecureEnabled,
                 onCheckedChange = { onToggleFlagSecure() }
+            )
+
+            SettingSwitchRow(
+                title = "Google Sign-In Mode",
+                subtitle = "Pause JS anti-detect hooks & use clean Chrome UA for Google login",
+                checked = googleModeEnabled,
+                onCheckedChange = { onToggleGoogleMode() }
             )
         }
     }
