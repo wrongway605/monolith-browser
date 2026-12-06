@@ -10,6 +10,25 @@ object FingerprintScriptBuilder {
     fun build(profile: BrowserProfile, securityLevel: SecurityLevel): String {
         if (securityLevel == SecurityLevel.PARANOID) return ""
 
+        val coreScript = buildIdentityAndDisplayScript(profile, securityLevel)
+        val hardwareScript = buildAntiLinkingHardwareScript(profile)
+
+        return """
+            (function() {
+              if (window.__monolithV2Injected) return;
+              Object.defineProperty(window, '__monolithV2Injected', { value: true, configurable: false });
+
+              $coreScript
+              $hardwareScript
+            })();
+        """.trimIndent()
+    }
+
+    private fun buildIdentityAndDisplayScript(
+        profile: BrowserProfile,
+        securityLevel: SecurityLevel
+    ): String {
+        val device = profile.resolvedDevicePreset
         val languagesList = profile.acceptLanguage
             .split(",")
             .map { it.substringBefore(";").trim() }
@@ -20,33 +39,34 @@ object FingerprintScriptBuilder {
         val jsLocale = JSONObject.quote(profile.primaryLocale)
         val jsTz = JSONObject.quote(profile.timezoneId)
         val jsPlatform = JSONObject.quote(profile.platform)
-        val jsVendor = JSONObject.quote(profile.resolvedUaPreset.webGlVendor)
-        val jsRenderer = JSONObject.quote(profile.resolvedUaPreset.webGlRenderer)
-        // JS Date.getTimezoneOffset() returns UTC minus local time in minutes
+        val jsModel = JSONObject.quote(device.model)
+        val jsPlatformVer = JSONObject.quote(device.platformVersion)
+        val jsChromeMajor = JSONObject.quote(device.chromeMajorVersion)
+        val jsChromeFull = JSONObject.quote(device.chromeFullVersion)
         val jsTzOffset = -profile.utcOffsetMinutes
-        val blockWebRtc = securityLevel == SecurityLevel.SAFER
         val seed = (profile.canvasSeed and 0x7FFFFFFFL).toInt()
+        val blockMediaCapture = securityLevel == SecurityLevel.SAFER
 
         return """
-            (function() {
-              if (window.__monolithInjected) return;
-              Object.defineProperty(window, '__monolithInjected', { value: true, configurable: false });
-
               const SEED = $seed;
               const SPOOF_TZ = $jsTz;
               const SPOOF_TZ_OFFSET = $jsTzOffset;
               const SPOOF_LOCALE = $jsLocale;
               const SPOOF_LANGS = Object.freeze($jsLangs);
               const SPOOF_PLATFORM = $jsPlatform;
+              const SPOOF_MODEL = $jsModel;
+              const SPOOF_PLATFORM_VER = $jsPlatformVer;
+              const CHROME_MAJOR = $jsChromeMajor;
+              const CHROME_FULL = $jsChromeFull;
               const SPOOF_CORES = ${profile.hardwareConcurrency};
               const SPOOF_MEMORY = ${profile.deviceMemory};
+              const SPOOF_W = ${profile.screenWidth};
+              const SPOOF_H = ${profile.screenHeight};
+              const SPOOF_DPR = ${profile.devicePixelRatio};
               const SPOOF_LAT = ${profile.latitude};
               const SPOOF_LNG = ${profile.longitude};
-              const SPOOF_VENDOR = $jsVendor;
-              const SPOOF_RENDERER = $jsRenderer;
-              const BLOCK_WEBRTC = $blockWebRtc;
+              const BLOCK_MEDIA_CAPTURE = $blockMediaCapture;
 
-              // Deterministic PRNG (Mulberry32)
               function mulberry32(a) {
                 return function() {
                   let t = a += 0x6D2B79F5;
@@ -56,7 +76,7 @@ object FingerprintScriptBuilder {
                 };
               }
 
-              // 1. Navigator Overrides
+              // 1. Navigator & Client Hints (navigator.userAgentData)
               const navProto = Object.getPrototypeOf(navigator);
               const defineNav = (prop, getter) => {
                 try {
@@ -68,23 +88,91 @@ object FingerprintScriptBuilder {
               defineNav('platform', () => SPOOF_PLATFORM);
               defineNav('hardwareConcurrency', () => SPOOF_CORES);
               defineNav('deviceMemory', () => SPOOF_MEMORY);
+              defineNav('maxTouchPoints', () => 5);
               defineNav('webdriver', () => false);
 
-              // 2. Timezone & Intl Overrides
+              const uaBrands = Object.freeze([
+                { brand: 'Google Chrome', version: CHROME_MAJOR },
+                { brand: 'Chromium', version: CHROME_MAJOR },
+                { brand: 'Not_A Brand', version: '24' }
+              ]);
+              const uaFullBrands = Object.freeze([
+                { brand: 'Google Chrome', version: CHROME_FULL },
+                { brand: 'Chromium', version: CHROME_FULL },
+                { brand: 'Not_A Brand', version: '24.0.0.0' }
+              ]);
+              const uaDataObj = {
+                brands: uaBrands,
+                mobile: true,
+                platform: 'Android',
+                getHighEntropyValues: function() {
+                  return Promise.resolve({
+                    brands: uaBrands,
+                    mobile: true,
+                    platform: 'Android',
+                    platformVersion: SPOOF_PLATFORM_VER,
+                    model: SPOOF_MODEL,
+                    architecture: '',
+                    bitness: '',
+                    uaFullVersion: CHROME_FULL,
+                    fullVersionList: uaFullBrands,
+                    wow64: false
+                  });
+                },
+                toJSON: function() {
+                  return { brands: uaBrands, mobile: true, platform: 'Android' };
+                }
+              };
+              defineNav('userAgentData', () => uaDataObj);
+
+              // 2. Coherent Mobile Screen & Pixel Ratio
+              const screenProto = Object.getPrototypeOf(window.screen);
+              const defineScreen = (prop, val) => {
+                try {
+                  Object.defineProperty(screenProto, prop, { get: () => val, configurable: true });
+                } catch (_) {}
+              };
+              defineScreen('width', SPOOF_W);
+              defineScreen('height', SPOOF_H);
+              defineScreen('availWidth', SPOOF_W);
+              defineScreen('availHeight', SPOOF_H);
+              try {
+                Object.defineProperty(window, 'devicePixelRatio', { get: () => SPOOF_DPR, configurable: true });
+              } catch (_) {}
+
+              // 3. Timezone & Intl Overrides
               const origResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
               Intl.DateTimeFormat.prototype.resolvedOptions = function() {
                 const opts = origResolvedOptions.apply(this, arguments);
-                return Object.assign({}, opts, {
-                  timeZone: SPOOF_TZ,
-                  locale: SPOOF_LOCALE
-                });
+                return Object.assign({}, opts, { timeZone: SPOOF_TZ, locale: SPOOF_LOCALE });
               };
-
               Date.prototype.getTimezoneOffset = function() {
                 return SPOOF_TZ_OFFSET;
               };
 
-              // 3. Deterministic Canvas Noise
+              // 4. Strict WebRTC Block Across ALL Security Levels
+              const blockedRtc = function() {
+                throw new DOMException('WebRTC is blocked by Monolith Anti-Linking.', 'SecurityError');
+              };
+              ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'].forEach((key) => {
+                try {
+                  Object.defineProperty(window, key, { get: () => blockedRtc, configurable: true });
+                } catch (_) {}
+              });
+        """.trimIndent()
+    }
+        private fun buildAntiLinkingHardwareScript(profile: BrowserProfile): String {
+        val device = profile.resolvedDevicePreset
+        val jsVendor = JSONObject.quote(device.webGlVendor)
+        val jsRenderer = JSONObject.quote(device.webGlRenderer)
+
+        return """
+              const SPOOF_VENDOR = $jsVendor;
+              const SPOOF_RENDERER = $jsRenderer;
+              const BATTERY_LEVEL = ${profile.batteryLevel};
+              const BATTERY_CHARGING = ${profile.batteryCharging};
+
+              // 5. Deterministic Canvas Noise
               const applyCanvasNoise = (ctx, width, height) => {
                 try {
                   if (!ctx || width <= 0 || height <= 0 || width * height > 2000000) return;
@@ -99,7 +187,6 @@ object FingerprintScriptBuilder {
                   ctx.putImageData(imageData, 0, 0);
                 } catch (_) {}
               };
-
               const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
               HTMLCanvasElement.prototype.toDataURL = function() {
                 const ctx = this.getContext('2d');
@@ -107,7 +194,7 @@ object FingerprintScriptBuilder {
                 return origToDataURL.apply(this, arguments);
               };
 
-              // 4. WebGL Parameter Spoofing
+              // 6. WebGL Vendor & Renderer Matching Device Preset
               const patchWebGL = (proto) => {
                 if (!proto || !proto.getParameter) return;
                 const origGetParam = proto.getParameter;
@@ -120,7 +207,121 @@ object FingerprintScriptBuilder {
               if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
               if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
 
-              // 5. Geolocation Spoofing
+              // 7. AudioContext Deterministic Micro-Noise
+              const noisedBuffers = new WeakSet();
+              if (typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype.getChannelData) {
+                const origGetChannelData = AudioBuffer.prototype.getChannelData;
+                AudioBuffer.prototype.getChannelData = function(channel) {
+                  const data = origGetChannelData.apply(this, arguments);
+                  if (data && !noisedBuffers.has(this)) {
+                    noisedBuffers.add(this);
+                    const rand = mulberry32(SEED ^ (channel * 131 + data.length));
+                    const step = Math.max(1, Math.floor(data.length / 128));
+                    for (let i = 0; i < data.length; i += step) {
+                      data[i] = data[i] + ((rand() - 0.5) * 2e-7);
+                    }
+                  }
+                  return data;
+                };
+              }
+              if (typeof AnalyserNode !== 'undefined' && AnalyserNode.prototype.getFloatFrequencyData) {
+                const origFreqData = AnalyserNode.prototype.getFloatFrequencyData;
+                AnalyserNode.prototype.getFloatFrequencyData = function(array) {
+                  origFreqData.apply(this, arguments);
+                  if (array && array.length > 0) {
+                    const rand = mulberry32(SEED ^ array.length);
+                    const step = Math.max(1, Math.floor(array.length / 64));
+                    for (let i = 0; i < array.length; i += step) {
+                      array[i] = array[i] + ((rand() - 0.5) * 0.0002);
+                    }
+                  }
+                };
+              }
+
+              // 8. ClientRects Sub-Pixel Deterministic Jitter (+/- 0.0001)
+              const rectRand = mulberry32(SEED ^ 0x51F15E);
+              const jitterX = (rectRand() - 0.5) * 0.0002;
+              const jitterY = (rectRand() - 0.5) * 0.0002;
+              const jitterW = (rectRand() - 0.5) * 0.0002;
+              const jitterH = (rectRand() - 0.5) * 0.0002;
+
+              const applyRectJitter = (r) => {
+                if (!r) return r;
+                const nx = r.x + jitterX;
+                const ny = r.y + jitterY;
+                const nw = r.width > 0 ? r.width + jitterW : r.width;
+                const nh = r.height > 0 ? r.height + jitterH : r.height;
+                if (typeof DOMRect === 'function') {
+                  return new DOMRect(nx, ny, nw, nh);
+                }
+                return {
+                  x: nx, y: ny, width: nw, height: nh,
+                  top: ny, left: nx, right: nx + nw, bottom: ny + nh,
+                  toJSON: function() { return this; }
+                };
+              };
+
+              const origGetBCR = Element.prototype.getBoundingClientRect;
+              Element.prototype.getBoundingClientRect = function() {
+                return applyRectJitter(origGetBCR.apply(this, arguments));
+              };
+              const origGetCR = Element.prototype.getClientRects;
+              Element.prototype.getClientRects = function() {
+                const list = origGetCR.apply(this, arguments);
+                const out = [];
+                for (let i = 0; i < list.length; i++) {
+                  out.push(applyRectJitter(list[i]));
+                }
+                out.item = function(idx) { return out[idx] || null; };
+                return out;
+              };
+
+              // 9. Sensor Neutralization (DeviceMotion & DeviceOrientation)
+              const blockedSensorEvents = new Set(['devicemotion', 'deviceorientation', 'deviceorientationabsolute']);
+              const origAddEventListener = EventTarget.prototype.addEventListener;
+              EventTarget.prototype.addEventListener = function(type, listener, options) {
+                if (typeof type === 'string' && blockedSensorEvents.has(type.toLowerCase())) {
+                  return;
+                }
+                return origAddEventListener.apply(this, arguments);
+              };
+              ['ondevicemotion', 'ondeviceorientation', 'ondeviceorientationabsolute'].forEach((prop) => {
+                try {
+                  Object.defineProperty(window, prop, { get: () => null, set: () => {}, configurable: true });
+                } catch (_) {}
+              });
+
+              // 10. Battery API Spoofing
+              const fakeBattery = {
+                charging: BATTERY_CHARGING,
+                chargingTime: BATTERY_CHARGING ? 2400 : Infinity,
+                dischargingTime: BATTERY_CHARGING ? Infinity : 19200,
+                level: BATTERY_LEVEL,
+                onchargingchange: null,
+                onchargingtimechange: null,
+                ondischargingtimechange: null,
+                onlevelchange: null,
+                addEventListener: function() {},
+                removeEventListener: function() {}
+              };
+              defineNav('getBattery', () => () => Promise.resolve(fakeBattery));
+
+              // 11. MediaDevices Enumeration Spoofing
+              const groupHex = (SEED >>> 0).toString(16).padStart(8, '0');
+              const fakeDevices = Object.freeze([
+                { deviceId: '', kind: 'audioinput', label: '', groupId: 'grp_' + groupHex + '_a1', toJSON: function() { return this; } },
+                { deviceId: '', kind: 'videoinput', label: '', groupId: 'grp_' + groupHex + '_v1', toJSON: function() { return this; } },
+                { deviceId: '', kind: 'audiooutput', label: '', groupId: 'grp_' + groupHex + '_o1', toJSON: function() { return this; } }
+              ]);
+              if (navigator.mediaDevices) {
+                navigator.mediaDevices.enumerateDevices = () => Promise.resolve(fakeDevices);
+                if (BLOCK_MEDIA_CAPTURE) {
+                  navigator.mediaDevices.getUserMedia = () =>
+                    Promise.reject(new DOMException('Media capture blocked.', 'NotAllowedError'));
+                }
+              }
+
+              // 12. Geolocation Spoofing
               if (navigator.geolocation) {
                 const spoofPos = () => ({
                   coords: {
@@ -135,37 +336,13 @@ object FingerprintScriptBuilder {
                   timestamp: Date.now()
                 });
                 navigator.geolocation.getCurrentPosition = function(success) {
-                  if (typeof success === 'function') {
-                    setTimeout(() => success(spoofPos()), 15);
-                  }
+                  if (typeof success === 'function') setTimeout(() => success(spoofPos()), 15);
                 };
                 navigator.geolocation.watchPosition = function(success) {
-                  if (typeof success === 'function') {
-                    setTimeout(() => success(spoofPos()), 15);
-                  }
+                  if (typeof success === 'function') setTimeout(() => success(spoofPos()), 15);
                   return 1;
                 };
               }
-
-              // 6. WebRTC Blocking in Safer Mode
-              if (BLOCK_WEBRTC) {
-                const blockedRtc = function() {
-                  throw new DOMException('WebRTC is disabled by Safer security level.', 'SecurityError');
-                };
-                ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection'].forEach((key) => {
-                  try {
-                    Object.defineProperty(window, key, {
-                      get: () => blockedRtc,
-                      configurable: true
-                    });
-                  } catch (_) {}
-                });
-                if (navigator.mediaDevices) {
-                  navigator.mediaDevices.getUserMedia = () =>
-                    Promise.reject(new DOMException('Media devices blocked.', 'NotAllowedError'));
-                }
-              }
-            })();
         """.trimIndent()
     }
 }
