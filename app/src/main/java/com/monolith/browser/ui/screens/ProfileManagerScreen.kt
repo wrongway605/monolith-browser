@@ -322,7 +322,11 @@ private fun WalletProfileCard(
                     ) {
                         StatusDot(color = MonolithPalette.DotStandard)
                         Text(
-                            text = profile.resolvedProxyProtocol.label,
+                            text = if (profile.resolvedProxyProtocol == ProxyProtocol.TOR && profile.hasCustomTorBridge) {
+                                "Bridge"
+                            } else {
+                                profile.resolvedProxyProtocol.label
+                            },
                             style = TabularMonoStyle.copy(fontSize = 10.sp)
                         )
                     }
@@ -373,7 +377,7 @@ private fun WalletProfileCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${device.label}  •  ${profile.primaryLocale}  •${profile.proxySummary}",
+                text = "${device.label}  •  ${profile.primaryLocale}  •  ${profile.proxySummary}",
                 style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp),
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
@@ -399,6 +403,7 @@ private fun WalletProfileCard(
         }
     }
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProfileEditorSheet(
@@ -429,6 +434,8 @@ private fun ProfileEditorSheet(
     var proxyPortText by remember { mutableStateOf((existing?.proxyPort ?: 1080).toString()) }
     var proxyUsername by remember { mutableStateOf(existing?.proxyUsername ?: "") }
     var proxyPassword by remember { mutableStateOf(existing?.proxyPassword ?: "") }
+    var torBridge by remember { mutableStateOf(existing?.torBridge ?: "") }
+    var bridgeHint by remember { mutableStateOf<String?>(null) }
 
     val parsedPortPreview = proxyPortText.trim().toIntOrNull()?.coerceIn(1, 65535) ?: 1080
     val liveProxyConfig = when {
@@ -595,17 +602,62 @@ private fun ProfileEditorSheet(
                             .fillMaxWidth()
                             .liquidGlass(shape = RoundedCornerShape(16.dp))
                             .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = "Tor via Orbot (SOCKS5 127.0.0.1:9050)",
                             style = TabularMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = "Launch Orbot before opening this profile. Native TLS fingerprint is preserved.",
+                            text = "Configure your bridge in Orbot or paste a bridge line below to save with this profile.",
                             fontSize = 12.sp,
                             color = MonolithPalette.SystemGray
                         )
+                        MonochromeField(
+                            value = torBridge,
+                            onValueChange = {
+                                torBridge = it
+                                bridgeHint = null
+                            },
+                            label = "Custom Tor Bridge (obfs4 / snowflake / webtunnel)"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = bridgeHint ?: if (torBridge.isNotBlank()) "Bridge saved in profile" else "Optional bridge string",
+                                style = TabularMonoStyle.copy(
+                                    color = MonolithPalette.SystemGray,
+                                    fontSize = 11.sp
+                                ),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MonolithPalette.GlassFill)
+                                    .border(1.dp, MonolithPalette.SubtleDivider, RoundedCornerShape(12.dp))
+                                    .tactilePress {
+                                        val extracted = BrowserProfile.extractHostPortFromBridge(torBridge)
+                                        if (extracted != null) {
+                                            proxyHost = extracted.first
+                                            proxyPortText = extracted.second.toString()
+                                            proxyProtocol = ProxyProtocol.SOCKS5
+                                            bridgeHint = "Filled SOCKS5 ${extracted.first}:${extracted.second}"
+                                        } else {
+                                            bridgeHint = "No host:port found; kept for Orbot bridge"
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Use as SOCKS5",
+                                    style = TabularMonoStyle.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
                     }
                 } else {
                     Row(
@@ -671,7 +723,8 @@ private fun ProfileEditorSheet(
                             categoryTag = category.ifBlank { "Work" },
                             region = region,
                             devicePreset = devicePreset,
-                            notes = notes
+                            notes = notes,
+                            torBridge = torBridge.trim()
                         )
                         onSave(
                             base.copy(
@@ -698,7 +751,8 @@ private fun ProfileEditorSheet(
                                 proxyHost = finalHost,
                                 proxyPort = finalPort,
                                 proxyUsername = if (isTor) "" else proxyUsername.trim(),
-                                proxyPassword = if (isTor) "" else proxyPassword
+                                proxyPassword = if (isTor) "" else proxyPassword,
+                                torBridge = torBridge.trim()
                             )
                         )
                     }
@@ -715,6 +769,7 @@ private fun ProfileEditorSheet(
         }
     }
 }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PinSecuritySheet(
