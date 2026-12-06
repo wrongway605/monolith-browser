@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.WebStorage
+import com.monolith.browser.data.MonolithDatabase
 import com.monolith.browser.engine.WebViewHardening
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -56,9 +57,9 @@ object PinSecurityManager {
     fun verifyPin(
         context: Context,
         inputPin: String,
-        dbName: String = "monolith.db",
+        dbName: String = MonolithDatabase.DB_NAME,
         activeProfileIds: List<String> = emptyList(),
-        onCloseDatabase: () -> Unit = {}
+        onCloseDatabase: () -> Unit = { MonolithDatabase.closeInstance() }
     ): PinVerifyResult {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -87,9 +88,9 @@ object PinSecurityManager {
 
     fun executePanicWipe(
         context: Context,
-        dbName: String,
-        profileIds: List<String>,
-        onCloseDatabase: () -> Unit
+        dbName: String = MonolithDatabase.DB_NAME,
+        profileIds: List<String> = emptyList(),
+        onCloseDatabase: () -> Unit = { MonolithDatabase.closeInstance() }
     ) {
         runCatching { onCloseDatabase() }
         runCatching { WebViewHardening.shutdown() }
