@@ -8,8 +8,12 @@ import java.util.TimeZone
 
 object FingerprintScriptBuilder {
 
-    fun build(profile: BrowserProfile, securityLevel: SecurityLevel): String {
-        if (securityLevel == SecurityLevel.PARANOID) return ""
+    fun build(
+        profile: BrowserProfile,
+        securityLevel: SecurityLevel,
+        googleMode: Boolean = false
+    ): String {
+        if (securityLevel == SecurityLevel.PARANOID || googleMode) return ""
 
         val identityScript = buildIdentityAndDisplayScript(profile, securityLevel)
         val hardwareScript = buildAntiLinkingHardwareScript(profile)
@@ -53,8 +57,7 @@ object FingerprintScriptBuilder {
                   spoofedFns.set(patchedToString, 'function toString() { [native code] }');
                   win.Function.prototype.toString = patchedToString;
 
-                  $identityScript
-                  $hardwareScript
+                  $identityScript$hardwareScript
 
                   // 13. Propagate patches into dynamically created & phantom iframes
                   const patchAllFrames = () => {
