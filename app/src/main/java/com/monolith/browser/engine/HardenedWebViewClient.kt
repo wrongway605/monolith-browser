@@ -3,15 +3,22 @@ package com.monolith.browser.engine
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.HttpAuthHandler
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.monolith.browser.data.BrowserProfile
+import com.monolith.browser.data.ProxyProtocol
 import com.monolith.browser.data.SecurityLevel
+import okhttp3.Credentials
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.net.Authenticator
+import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
+import java.net.Proxy
 import java.util.concurrent.TimeUnit
 
 class HardenedWebViewClient(
@@ -24,28 +31,105 @@ class HardenedWebViewClient(
     private val onTrackerBlocked: () -> Unit
 ) : WebViewClient() {
 
-    private val okHttpClient = OkHttpClient.Builder()
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    @Volatile private var cachedProxyKey: String? = null
+    @Volatile private var cachedOkHttpClient: OkHttpClient? = null
+
+    private fun getOkHttpClient(profile: BrowserProfile): OkHttpClient {
+        val key = buildString {
+            append(profile.hasValidProxy).append('|')
+            append(profile.proxyProtocolName).append('|')
+            append(profile.proxyHost.trim()).append('|')
+            append(profile.proxyPort).append('|')
+            append(profile.proxyUsername).append('|')
+            append(profile.proxyPassword)
+        }
+        val existing = cachedOkHttpClient
+        if (existing != null && cachedProxyKey == key) {
+            return existing
+        }
+
+        return synchronized(this) {
+            if (cachedOkHttpClient != null && cachedProxyKey == key) {
+                return@synchronized cachedOkHttpClient!!
+            }
+
+            val builder = OkHttpClient.Builder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+
+            if (profile.hasValidProxy) {
+                val host = profile.proxyHost.trim()
+                val port = profile.proxyPort
+                val proxyType = when (profile.resolvedProxyProtocol) {
+                    ProxyProtocol.SOCKS5 -> Proxy.Type.SOCKS
+                    ProxyProtocol.HTTP -> Proxy.Type.HTTP
+                }
+                builder.proxy(Proxy(proxyType, InetSocketAddress(host, port)))
+
+                val hasAuth = profile.proxyUsername.isNotBlank()
+                if (hasAuth && profile.resolvedProxyProtocol == ProxyProtocol.HTTP) {
+                    builder.proxyAuthenticator { _, response ->
+                        if (response.request.header("Proxy-Authorization") != null) {
+                            null
+                        } else {
+                            val credential = Credentials.basic(profile.proxyUsername, profile.proxyPassword)
+                            response.request.newBuilder()
+                                .header("Proxy-Authorization", credential)
+                                .build()
+                        }
+                    }
+                } else if (hasAuth && profile.resolvedProxyProtocol == ProxyProtocol.SOCKS5) {
+                    val user = profile.proxyUsername
+                    val pass = profile.proxyPassword.toCharArray()
+                    Authenticator.setDefault(object : Authenticator() {
+                        override fun getPasswordAuthentication(): PasswordAuthentication? {
+                            return if (requestingHost.equals(host, ignoreCase = true) && requestingPort == port) {
+                                PasswordAuthentication(user, pass)
+                            } else {
+                                null
+                            }
+                        }
+                    })
+                }
+            } else {
+                Authenticator.setDefault(null)
+            }
+
+            builder.build().also {
+                cachedProxyKey = key
+                cachedOkHttpClient = it
+            }
+        }
+    }
 
     private fun emptyResponse(): WebResourceResponse =
         WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+
+    override fun onReceivedHttpAuthRequest(
+        view: WebView?,
+        handler: HttpAuthHandler?,
+        host: String?,
+        realm: String?
+    ) {
+        val profile = profileProvider()
+        if (profile.hasValidProxy && profile.proxyUsername.isNotBlank()) {
+            handler?.proceed(profile.proxyUsername, profile.proxyPassword)
+        } else {
+            super.onReceivedHttpAuthRequest(view, handler, host, realm)
+        }
+    }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val rawUrl = request.url.toString()
         val level = securityLevelProvider()
 
-        // Enforce HTTPS-only in Paranoid mode
         if (level == SecurityLevel.PARANOID && rawUrl.startsWith("http://", ignoreCase = true)) {
-            val upgraded = "https://" + rawUrl.removePrefix("http://")
-            view.loadUrl(upgraded)
+            view.loadUrl("https://" + rawUrl.removePrefix("http://"))
             return true
         }
 
-        // Strip tracking query parameters in Safer and Paranoid modes
         if (level == SecurityLevel.SAFER || level == SecurityLevel.PARANOID) {
             val cleaned = TrackingBlocker.stripTrackingParameters(rawUrl)
             if (cleaned != rawUrl) {
@@ -68,48 +152,57 @@ class HardenedWebViewClient(
         val level = securityLevelProvider()
         val profile = profileProvider()
 
-        // Block mixed/insecure HTTP in Paranoid mode
         if (level == SecurityLevel.PARANOID && scheme == "http") {
             return emptyResponse()
         }
 
-        // Tracker & Ad domain blocking
         if (trackerBlockingProvider() && TrackingBlocker.isTrackerHost(uri.host)) {
             onTrackerBlocked()
             return emptyResponse()
         }
 
-        // Block remote web fonts in Paranoid mode
         if (level == SecurityLevel.PARANOID &&
             TrackingBlocker.isRemoteFont(url, request.requestHeaders["Accept"])
         ) {
             return emptyResponse()
         }
 
-        // Only proxy GET requests via OkHttp to inject spoofed HTTP headers cleanly
+        // Proxy GET requests through OkHttp to enforce consistent User-Agent & Sec-CH-UA headers
         if (!request.method.equals("GET", ignoreCase = true)) {
             return null
         }
 
         return runCatching {
+            val device = profile.resolvedDevicePreset
             val reqBuilder = Request.Builder().url(url)
+
             request.requestHeaders.forEach { (k, v) ->
-                if (!k.equals("User-Agent", true) && !k.equals("Accept-Language", true)) {
+                val lower = k.lowercase()
+                val shouldStrip = lower == "user-agent" ||
+                    lower == "accept-language" ||
+                    lower.startsWith("sec-ch-ua")
+                if (!shouldStrip) {
                     reqBuilder.header(k, v)
                 }
             }
+
             reqBuilder.header("User-Agent", profile.resolvedUserAgent)
             reqBuilder.header("Accept-Language", profile.acceptLanguage)
+            reqBuilder.header("Sec-CH-UA", device.secChUa)
+            reqBuilder.header("Sec-CH-UA-Mobile", "?1")
+            reqBuilder.header("Sec-CH-UA-Platform", "\"Android\"")
+            reqBuilder.header("Sec-CH-UA-Platform-Version", "\"${device.platformVersion}\"")
+            reqBuilder.header("Sec-CH-UA-Model", "\"${device.model}\"")
+            reqBuilder.header("Sec-CH-UA-Full-Version-List", device.secChUaFullVersionList)
 
             val cookie = CookieManager.getInstance().getCookie(url)
             if (!cookie.isNullOrBlank()) {
                 reqBuilder.header("Cookie", cookie)
             }
 
-            val response = okHttpClient.newCall(reqBuilder.build()).execute()
+            val response = getOkHttpClient(profile).newCall(reqBuilder.build()).execute()
             val body = response.body ?: return null
 
-            // Sync Set-Cookie headers back into WebView CookieManager
             val cm = CookieManager.getInstance()
             response.headers("Set-Cookie").forEach { setCookie ->
                 cm.setCookie(url, setCookie)
