@@ -55,7 +55,37 @@ object FingerprintScriptBuilder {
                   $identityScript
                   $hardwareScript
 
-                  // 13. Propagate patches into dynamically created iframes
+                  // 13. Propagate patches into dynamically created & phantom iframes
+                  const patchNodeIframes = (node) => {
+                    if (!node) return;
+                    try {
+                      if (node.tagName === 'IFRAME' && node.contentWindow) {
+                        patchWindow(node.contentWindow);
+                      } else if (node.querySelectorAll) {
+                        const list = node.querySelectorAll('iframe');
+                        for (let i = 0; i < list.length; i++) {
+                          if (list[i].contentWindow) patchWindow(list[i].contentWindow);
+                        }
+                      }
+                    } catch (_) {}
+                  };
+
+                  if (win.Node && win.Node.prototype) {
+                    const origAppend = win.Node.prototype.appendChild;
+                    win.Node.prototype.appendChild = maskFn(function(child) {
+                      const res = origAppend.apply(this, arguments);
+                      patchNodeIframes(child);
+                      return res;
+                    }, 'appendChild');
+
+                    const origInsertBefore = win.Node.prototype.insertBefore;
+                    win.Node.prototype.insertBefore = maskFn(function(newNode) {
+                      const res = origInsertBefore.apply(this, arguments);
+                      patchNodeIframes(newNode);
+                      return res;
+                    }, 'insertBefore');
+                  }
+
                   if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
                     const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
                     if (cwDesc && cwDesc.get) {
@@ -102,6 +132,7 @@ object FingerprintScriptBuilder {
         val jsLangs = JSONArray(languagesList).toString()
         val jsLocale = JSONObject.quote(profile.primaryLocale)
         val jsTz = JSONObject.quote(profile.timezoneId)
+        val jsUa = JSONObject.quote(profile.resolvedUserAgent)
         val jsPlatform = JSONObject.quote(profile.platform)
         val jsModel = JSONObject.quote(device.model)
         val jsPlatformVer = JSONObject.quote(device.platformVersion)
@@ -121,6 +152,7 @@ object FingerprintScriptBuilder {
               const SPOOF_TZ_OFFSET = $jsTzOffset;
               const SPOOF_LOCALE = $jsLocale;
               const SPOOF_LANGS = Object.freeze($jsLangs);
+              const SPOOF_UA = $jsUa;
               const SPOOF_PLATFORM = $jsPlatform;
               const SPOOF_MODEL = $jsModel;
               const SPOOF_PLATFORM_VER = $jsPlatformVer;
@@ -144,7 +176,7 @@ object FingerprintScriptBuilder {
                 };
               }
 
-              // 1. Navigator & Client Hints (navigator.userAgentData)
+              // 1. Navigator, Client Hints & WebGPU Neutralization
               const navProto = Object.getPrototypeOf(win.navigator);
               const defineNav = (prop, getter) => {
                 try {
@@ -154,6 +186,8 @@ object FingerprintScriptBuilder {
                   });
                 } catch (_) {}
               };
+              defineNav('userAgent', () => SPOOF_UA);
+              defineNav('appVersion', () => SPOOF_UA.replace(/^Mozilla\//, ''));
               defineNav('language', () => SPOOF_LOCALE);
               defineNav('languages', () => SPOOF_LANGS);
               defineNav('platform', () => SPOOF_PLATFORM);
@@ -161,6 +195,7 @@ object FingerprintScriptBuilder {
               defineNav('deviceMemory', () => SPOOF_MEMORY);
               defineNav('maxTouchPoints', () => 5);
               defineNav('webdriver', () => false);
+              defineNav('gpu', () => undefined);
 
               const uaBrands = Object.freeze([
                 { brand: 'Google Chrome', version: CHROME_MAJOR },
@@ -217,15 +252,124 @@ object FingerprintScriptBuilder {
                 });
               } catch (_) {}
 
-              // 3. Timezone & Intl Overrides
-              const origResolvedOptions = win.Intl.DateTimeFormat.prototype.resolvedOptions;
-              win.Intl.DateTimeFormat.prototype.resolvedOptions = maskFn(function() {
-                const opts = origResolvedOptions.apply(this, arguments);
-                return Object.assign({}, opts, { timeZone: SPOOF_TZ, locale: SPOOF_LOCALE });
-              }, 'resolvedOptions');
-              win.Date.prototype.getTimezoneOffset = maskFn(function() {
+              // 3. Full Timezone, Date & Intl Overrides (DST-aware)
+              const OrigDTF = win.Intl.DateTimeFormat;
+              const offsetFmt = new OrigDTF('en-US', { timeZone: SPOOF_TZ, timeZoneName: 'shortOffset' });
+              const longTzFmt = new OrigDTF('en-US', { timeZone: SPOOF_TZ, timeZoneName: 'long' });
+              const v8PartsFmt = new OrigDTF('en-US', {
+                timeZone: SPOOF_TZ,
+                weekday: 'short',
+                month: 'short',
+                day: '2-digit',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hourCycle: 'h23'
+              });
+
+              const getSpoofOffset = (dateObj) => {
+                try {
+                  const ts = dateObj.getTime();
+                  if (Number.isNaN(ts)) return NaN;
+                  const part = offsetFmt.formatToParts(dateObj).find((p) => p.type === 'timeZoneName');
+                  if (part && part.value) {
+                    if (part.value === 'GMT' || part.value === 'UTC') return 0;
+                    const m = part.value.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
+                    if (m) {
+                      const sign = m[1] === '+' ? 1 : -1;
+                      const hrs = parseInt(m[2], 10);
+                      const mins = m[3] ? parseInt(m[3], 10) : 0;
+                      return -(sign * (hrs * 60 + mins));
+                    }
+                  }
+                } catch (_) {}
                 return SPOOF_TZ_OFFSET;
+              };
+
+              const formatV8Date = (dateObj) => {
+                const map = {};
+                v8PartsFmt.formatToParts(dateObj).forEach((p) => { map[p.type] = p.value; });
+                const hr = map.hour === '24' ? '00' : map.hour;
+                const tzPart = longTzFmt.formatToParts(dateObj).find((p) => p.type === 'timeZoneName');
+                const tzLong = tzPart ? tzPart.value : SPOOF_TZ;
+                const offMin = -getSpoofOffset(dateObj);
+                const sign = offMin >= 0 ? '+' : '-';
+                const absMin = Math.abs(offMin);
+                const hh = String(Math.floor(absMin / 60)).padStart(2, '0');
+                const mm = String(absMin % 60).padStart(2, '0');
+                return {
+                  dateStr: map.weekday + ' ' + map.month + ' ' + map.day + ' ' + map.year,
+                  timeStr: hr + ':' + map.minute + ':' + map.second + ' GMT' + sign + hh + mm + ' (' + tzLong + ')'
+                };
+              };
+
+              const patchIntlCtor = (name, forceTz) => {
+                const Orig = win.Intl && win.Intl[name];
+                if (!Orig) return;
+                const fixArgs = (args) => {
+                  const next = Array.from(args);
+                  if (next[0] === undefined) next[0] = SPOOF_LOCALE;
+                  if (forceTz) {
+                    const opts = next[1];
+                    if (!opts || opts.timeZone === undefined) {
+                      next[1] = Object.assign({}, opts || {}, { timeZone: SPOOF_TZ });
+                    }
+                  }
+                  return next;
+                };
+                const wrapped = new Proxy(Orig, {
+                  construct(target, args, newTarget) {
+                    const nt = newTarget === wrapped ? target : newTarget;
+                    return Reflect.construct(target, fixArgs(args), nt);
+                  },
+                  apply(target, thisArg, args) {
+                    return Reflect.apply(target, thisArg, fixArgs(args));
+                  }
+                });
+                spoofedFns.set(wrapped, 'function ' + name + '() { [native code] }');
+                win.Intl[name] = wrapped;
+              };
+
+              patchIntlCtor('DateTimeFormat', true);
+              patchIntlCtor('NumberFormat', false);
+              patchIntlCtor('RelativeTimeFormat', false);
+              patchIntlCtor('ListFormat', false);
+              patchIntlCtor('PluralRules', false);
+              patchIntlCtor('DisplayNames', false);
+              patchIntlCtor('Collator', false);
+
+              win.Date.prototype.getTimezoneOffset = maskFn(function() {
+                return getSpoofOffset(this);
               }, 'getTimezoneOffset');
+
+              win.Date.prototype.toString = maskFn(function() {
+                if (Number.isNaN(this.getTime())) return 'Invalid Date';
+                const p = formatV8Date(this);
+                return p.dateStr + ' ' + p.timeStr;
+              }, 'toString');
+
+              win.Date.prototype.toDateString = maskFn(function() {
+                if (Number.isNaN(this.getTime())) return 'Invalid Date';
+                return formatV8Date(this).dateStr;
+              }, 'toDateString');
+
+              win.Date.prototype.toTimeString = maskFn(function() {
+                if (Number.isNaN(this.getTime())) return 'Invalid Date';
+                return formatV8Date(this).timeStr;
+              }, 'toTimeString');
+
+              ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach((mName) => {
+                const orig = win.Date.prototype[mName];
+                if (!orig) return;
+                win.Date.prototype[mName] = maskFn(function(locales, options) {
+                  const nextLoc = locales === undefined ? SPOOF_LOCALE : locales;
+                  const nextOpts = (options && options.timeZone !== undefined)
+                    ? options
+                    : Object.assign({}, options || {}, { timeZone: SPOOF_TZ });
+                  return orig.call(this, nextLoc, nextOpts);
+                }, mName);
+              });
 
               // 4. Strict WebRTC Block Across ALL Security Levels
               const blockedRtc = maskFn(function() {
@@ -433,6 +577,70 @@ object FingerprintScriptBuilder {
                   if (typeof success === 'function') setTimeout(() => success(spoofPos()), 15);
                   return 1;
                 }, 'watchPosition');
+              }
+
+              // 14. Block ServiceWorker registration & Spoof Web Workers
+              if (win.navigator.serviceWorker && win.navigator.serviceWorker.register) {
+                win.navigator.serviceWorker.register = maskFn(
+                  () => Promise.reject(new win.DOMException('ServiceWorker disabled.', 'SecurityError')),
+                  'register'
+                );
+              }
+
+              if (typeof win.Worker === 'function') {
+                const OrigWorker = win.Worker;
+                const workerPreamble = [
+                  '(function(){',
+                  'try{',
+                  'const TZ=' + JSON.stringify(SPOOF_TZ) + ';',
+                  'const LOC=' + JSON.stringify(SPOOF_LOCALE) + ';',
+                  'const LANGS=Object.freeze(' + JSON.stringify(SPOOF_LANGS) + ');',
+                  'const OFF=' + SPOOF_TZ_OFFSET + ';',
+                  'const UA=' + JSON.stringify(SPOOF_UA) + ';',
+                  'const PLAT=' + JSON.stringify(SPOOF_PLATFORM) + ';',
+                  'const CORES=' + SPOOF_CORES + ';',
+                  'const MEM=' + SPOOF_MEMORY + ';',
+                  'const MODEL=' + JSON.stringify(SPOOF_MODEL) + ';',
+                  'const PVER=' + JSON.stringify(SPOOF_PLATFORM_VER) + ';',
+                  'const CMAJ=' + JSON.stringify(CHROME_MAJOR) + ';',
+                  'const CFULL=' + JSON.stringify(CHROME_FULL) + ';',
+                  'const VEND=' + JSON.stringify(SPOOF_VENDOR) + ';',
+                  'const REND=' + JSON.stringify(SPOOF_RENDERER) + ';',
+                  'const np=Object.getPrototypeOf(self.navigator);',
+                  'const dn=(k,v)=>{try{Object.defineProperty(np,k,{get:()=>v,configurable:true});}catch(_){}};',
+                  'dn("userAgent",UA);dn("appVersion",UA.replace(/^Mozilla\\//,""));',
+                  'dn("platform",PLAT);dn("language",LOC);dn("languages",LANGS);',
+                  'dn("hardwareConcurrency",CORES);dn("deviceMemory",MEM);dn("gpu",undefined);',
+                  'const ub=Object.freeze([{brand:"Google Chrome",version:CMAJ},{brand:"Chromium",version:CMAJ},{brand:"Not_A Brand",version:"24"}]);',
+                  'const ufb=Object.freeze([{brand:"Google Chrome",version:CFULL},{brand:"Chromium",version:CFULL},{brand:"Not_A Brand",version:"24.0.0.0"}]);',
+                  'dn("userAgentData",{brands:ub,mobile:true,platform:"Android",getHighEntropyValues:()=>Promise.resolve({brands:ub,mobile:true,platform:"Android",platformVersion:PVER,model:MODEL,architecture:"",bitness:"",uaFullVersion:CFULL,fullVersionList:ufb,wow64:false}),toJSON:()=>({brands:ub,mobile:true,platform:"Android"})});',
+                  'self.Date.prototype.getTimezoneOffset=function(){return OFF;};',
+                  'const ODTF=self.Intl.DateTimeFormat;',
+                  'self.Intl.DateTimeFormat=new Proxy(ODTF,{construct(t,a,nt){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;if(!n[1]||n[1].timeZone===undefined)n[1]=Object.assign({},n[1]||{},{timeZone:TZ});return Reflect.construct(t,n,t);},apply(t,th,a){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;if(!n[1]||n[1].timeZone===undefined)n[1]=Object.assign({},n[1]||{},{timeZone:TZ});return Reflect.apply(t,th,n);}});',
+                  'const ONF=self.Intl.NumberFormat;',
+                  'self.Intl.NumberFormat=new Proxy(ONF,{construct(t,a){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;return Reflect.construct(t,n,t);},apply(t,th,a){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;return Reflect.apply(t,th,n);}});',
+                  'const pw=(p)=>{if(!p||!p.getParameter)return;const o=p.getParameter;p.getParameter=function(x){if(x===37445)return VEND;if(x===37446)return REND;return o.apply(this,arguments);};};',
+                  'if(typeof WebGLRenderingContext!=="undefined")pw(WebGLRenderingContext.prototype);',
+                  'if(typeof WebGL2RenderingContext!=="undefined")pw(WebGL2RenderingContext.prototype);',
+                  '}catch(_){}',
+                  '})();\n'
+                ].join('\n');
+
+                const PatchedWorker = new Proxy(OrigWorker, {
+                  construct(target, args) {
+                    const scriptUrl = args[0];
+                    const opts = args[1];
+                    const absUrl = new win.URL(String(scriptUrl), win.location.href).href;
+                    const loader = (opts && opts.type === 'module')
+                      ? ('import ' + JSON.stringify(absUrl) + ';')
+                      : ('importScripts(' + JSON.stringify(absUrl) + ');');
+                    const blob = new win.Blob([workerPreamble + loader], { type: 'application/javascript' });
+                    const blobUrl = win.URL.createObjectURL(blob);
+                    return new target(blobUrl, opts);
+                  }
+                });
+                spoofedFns.set(PatchedWorker, 'function Worker() { [native code] }');
+                win.Worker = PatchedWorker;
               }
         """.trimIndent()
     }
