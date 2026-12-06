@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -32,6 +33,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -43,12 +46,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.monolith.browser.data.BrowserProfile
+import com.monolith.browser.data.DevicePreset
+import com.monolith.browser.data.ProxyProtocol
 import com.monolith.browser.data.RegionPreset
-import com.monolith.browser.data.UserAgentPreset
 import com.monolith.browser.ui.theme.MonolithPalette
+import com.monolith.browser.ui.theme.StatusDot
 import com.monolith.browser.ui.theme.TabularMonoStyle
 import com.monolith.browser.ui.theme.liquidGlass
 import com.monolith.browser.ui.theme.tactilePress
@@ -85,7 +93,7 @@ fun ProfileManagerScreen(
                 ) {
                     Column {
                         Text(
-                            text = "MONOLITH",
+                            text = "MONOLITH V2",
                             style = TabularMonoStyle.copy(
                                 color = MonolithPalette.SystemGray,
                                 letterSpacing = 2.sp
@@ -146,7 +154,7 @@ fun ProfileManagerScreen(
                                 color = MonolithPalette.OledBlack
                             )
                             Text(
-                                text = "Randomized fingerprint • Auto-wipes on exit",
+                                text = "Randomized mobile identity • Auto-wipes on exit",
                                 fontSize = 12.sp,
                                 color = MonolithPalette.OledBlack.copy(alpha = 0.65f)
                             )
@@ -201,6 +209,8 @@ private fun WalletProfileCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val device = profile.resolvedDevicePreset
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -216,9 +226,8 @@ private fun WalletProfileCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Crisp ISO Region Outline Badge
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -244,6 +253,23 @@ private fun WalletProfileCard(
                             fontSize = 11.sp
                         )
                     )
+                }
+
+                if (profile.hasValidProxy) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MonolithPalette.OledBlack.copy(alpha = 0.55f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        StatusDot(color = MonolithPalette.DotStandard)
+                        Text(
+                            text = profile.resolvedProxyProtocol.label,
+                            style = TabularMonoStyle.copy(fontSize = 10.sp)
+                        )
+                    }
                 }
             }
 
@@ -291,8 +317,9 @@ private fun WalletProfileCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${profile.resolvedUaPreset.label}  •  ${profile.hardwareConcurrency}C/${profile.deviceMemory}G  •  ${profile.primaryLocale}",
-                style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp)
+                text = "${device.label}  •  ${profile.primaryLocale}  •  ${profile.proxySummary}",
+                style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp),
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -315,7 +342,8 @@ private fun WalletProfileCard(
             }
         }
     }
-}@OptIn(ExperimentalMaterial3Api::class)
+}
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProfileEditorSheet(
     existing: BrowserProfile?,
@@ -331,12 +359,17 @@ private fun ProfileEditorSheet(
                 ?: RegionPreset.GERMANY
         )
     }
-    var uaPreset by remember {
-        mutableStateOf(existing?.resolvedUaPreset ?: UserAgentPreset.ANDROID_CHROME)
+    var devicePreset by remember {
+        mutableStateOf(existing?.resolvedDevicePreset ?: DevicePreset.PIXEL_9_PRO)
     }
-    var customUa by remember { mutableStateOf(existing?.customUserAgent ?: "") }
-    var cores by remember { mutableStateOf(existing?.hardwareConcurrency ?: 8) }
-    var memory by remember { mutableStateOf(existing?.deviceMemory ?: 8) }
+    var proxyEnabled by remember { mutableStateOf(existing?.proxyEnabled ?: false) }
+    var proxyProtocol by remember {
+        mutableStateOf(existing?.resolvedProxyProtocol ?: ProxyProtocol.SOCKS5)
+    }
+    var proxyHost by remember { mutableStateOf(existing?.proxyHost ?: "") }
+    var proxyPortText by remember { mutableStateOf((existing?.proxyPort ?: 1080).toString()) }
+    var proxyUsername by remember { mutableStateOf(existing?.proxyUsername ?: "") }
+    var proxyPassword by remember { mutableStateOf(existing?.proxyPassword ?: "") }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -380,39 +413,125 @@ private fun ProfileEditorSheet(
                 }
             }
 
-            Text("USER-AGENT PRESET", style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray))
+            Text("MOBILE DEVICE PRESET (COHERENT HARDWARE)", style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray))
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                UserAgentPreset.entries.forEach { preset ->
+                DevicePreset.entries.forEach { preset ->
                     SelectableChip(
                         label = preset.label,
-                        selected = preset == uaPreset,
-                        onClick = { uaPreset = preset }
+                        selected = preset == devicePreset,
+                        onClick = { devicePreset = preset }
                     )
                 }
             }
 
-            if (uaPreset == UserAgentPreset.CUSTOM) {
-                MonochromeField(value = customUa, onValueChange = { customUa = it }, label = "Custom User-Agent")
+            // Readout of matched hardware parameters for the selected device preset
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(shape = RoundedCornerShape(18.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Model: ${devicePreset.model}  •  Android ${devicePreset.androidVersion}  •  Chrome ${devicePreset.chromeMajorVersion}",
+                    style = TabularMonoStyle.copy(fontSize = 11.sp)
+                )
+                Text(
+                    text = "Screen: ${devicePreset.screenWidth}x${devicePreset.screenHeight} (${devicePreset.devicePixelRatio}x)  •  ${devicePreset.hardwareConcurrency}C/${devicePreset.deviceMemory}G",
+                    style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp)
+                )
+                Text(
+                    text = "GPU: ${devicePreset.webGlVendor} / ${devicePreset.webGlRenderer}",
+                    style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp)
+                )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("CPU CORES", style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(4, 8, 12).forEach { c ->
-                            SelectableChip(label = "$c", selected = cores == c, onClick = { cores = c })
-                        }
+            HorizontalDivider(color = MonolithPalette.SubtleDivider)
+
+            // Per-Profile Proxy Routing Section
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Dedicated Profile Proxy",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MonolithPalette.PureWhite
+                    )
+                    Text(
+                        text = "Route this profile via SOCKS5 or HTTP ProxyController",
+                        fontSize = 12.sp,
+                        color = MonolithPalette.SystemGray
+                    )
+                }
+                Switch(
+                    checked = proxyEnabled,
+                    onCheckedChange = { proxyEnabled = it },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MonolithPalette.OledBlack,
+                        checkedTrackColor = MonolithPalette.PureWhite,
+                        uncheckedThumbColor = MonolithPalette.SystemGray,
+                        uncheckedTrackColor = MonolithPalette.SubtleDivider
+                    )
+                )
+            }
+
+            if (proxyEnabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProxyProtocol.entries.forEach { proto ->
+                        SelectableChip(
+                            label = proto.label,
+                            selected = proto == proxyProtocol,
+                            onClick = { proxyProtocol = proto }
+                        )
                     }
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("MEMORY (GB)", style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(4, 8, 16).forEach { m ->
-                            SelectableChip(label = "$m", selected = memory == m, onClick = { memory = m })
-                        }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(modifier = Modifier.weight(2f)) {
+                        MonochromeField(
+                            value = proxyHost,
+                            onValueChange = { proxyHost = it },
+                            label = "Proxy Host / IP"
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonochromeField(
+                            value = proxyPortText,
+                            onValueChange = { input -> proxyPortText = input.filter { it.isDigit() }.take(5) },
+                            label = "Port",
+                            keyboardType = KeyboardType.Number
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonochromeField(
+                            value = proxyUsername,
+                            onValueChange = { proxyUsername = it },
+                            label = "Username (Optional)"
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
+                        MonochromeField(
+                            value = proxyPassword,
+                            onValueChange = { proxyPassword = it },
+                            label = "Password",
+                            isPassword = true
+                        )
                     }
                 }
             }
@@ -425,11 +544,12 @@ private fun ProfileEditorSheet(
                     .clip(RoundedCornerShape(22.dp))
                     .background(MonolithPalette.PureWhite)
                     .tactilePress {
+                        val parsedPort = proxyPortText.trim().toIntOrNull()?.coerceIn(1, 65535) ?: 1080
                         val base = existing ?: BrowserProfile.fromPreset(
                             name = name.ifBlank { "${region.displayName} Profile" },
                             categoryTag = category.ifBlank { "Work" },
                             region = region,
-                            uaPreset = uaPreset,
+                            devicePreset = devicePreset,
                             notes = notes
                         )
                         onSave(
@@ -443,13 +563,21 @@ private fun ProfileEditorSheet(
                                 utcOffsetMinutes = region.utcOffsetMinutes,
                                 primaryLocale = region.primaryLocale,
                                 acceptLanguage = region.acceptLanguage,
-                                userAgentPresetName = uaPreset.name,
-                                customUserAgent = customUa,
-                                platform = uaPreset.platform,
-                                hardwareConcurrency = cores,
-                                deviceMemory = memory,
+                                devicePresetName = devicePreset.name,
+                                platform = devicePreset.platform,
+                                screenWidth = devicePreset.screenWidth,
+                                screenHeight = devicePreset.screenHeight,
+                                devicePixelRatio = devicePreset.devicePixelRatio,
+                                hardwareConcurrency = devicePreset.hardwareConcurrency,
+                                deviceMemory = devicePreset.deviceMemory,
                                 latitude = region.latitude,
-                                longitude = region.longitude
+                                longitude = region.longitude,
+                                proxyEnabled = proxyEnabled,
+                                proxyProtocolName = proxyProtocol.name,
+                                proxyHost = proxyHost.trim(),
+                                proxyPort = parsedPort,
+                                proxyUsername = proxyUsername.trim(),
+                                proxyPassword = proxyPassword
                             )
                         )
                     }
@@ -471,7 +599,9 @@ private fun ProfileEditorSheet(
 private fun MonochromeField(
     value: String,
     onValueChange: (String) -> Unit,
-    label: String
+    label: String,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false
 ) {
     OutlinedTextField(
         value = value,
@@ -479,6 +609,8 @@ private fun MonochromeField(
         label = { Text(label, color = MonolithPalette.SystemGray, fontSize = 13.sp) },
         singleLine = true,
         shape = RoundedCornerShape(16.dp),
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
         colors = OutlinedTextFieldDefaults.colors(
             focusedTextColor = MonolithPalette.PureWhite,
             unfocusedTextColor = MonolithPalette.PureWhite,
@@ -516,4 +648,3 @@ private fun SelectableChip(
         )
     }
 }
-
