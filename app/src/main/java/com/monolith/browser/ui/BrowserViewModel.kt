@@ -35,6 +35,7 @@ data class BrowserUiState(
     val securityLevel: SecurityLevel = SecurityLevel.STANDARD,
     val trackerBlockerEnabled: Boolean = true,
     val flagSecureEnabled: Boolean = true,
+    val googleModeEnabled: Boolean = false,
     val currentUrl: String = "",
     val urlInput: String = "",
     val isShowingNewTab: Boolean = true,
@@ -191,6 +192,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleFlagSecure() {
         _uiState.update { it.copy(flagSecureEnabled = !it.flagSecureEnabled) }
+    }
+
+    fun toggleGoogleMode() {
+        _uiState.update { it.copy(googleModeEnabled = !it.googleModeEnabled) }
     }
 
     fun updateUrlInput(text: String) {
