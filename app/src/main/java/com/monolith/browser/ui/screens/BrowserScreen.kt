@@ -41,6 +41,8 @@ import com.monolith.browser.data.BrowserProfile
 import com.monolith.browser.data.SecurityLevel
 import com.monolith.browser.engine.FingerprintScriptBuilder
 import com.monolith.browser.engine.HardenedWebViewClient
+import com.monolith.browser.engine.ServiceWorkerBlocker
+import com.monolith.browser.engine.WebViewHardening
 import com.monolith.browser.ui.BrowserUiState
 import com.monolith.browser.ui.BrowserViewModel
 import com.monolith.browser.ui.components.DynamicTopPill
@@ -66,9 +68,12 @@ fun BrowserScreen(
 
     var docStartScriptHandler by remember { mutableStateOf<ScriptHandler?>(null) }
 
-    // Create single lifecycle-bound WebView instance to avoid leaks
-    val webView = remember(context) {
+    // Пересоздаём WebView при смене профиля, чтобы привязать отдельный контейнер ProfileStore
+    val webView = remember(context, profile.id) {
         WebView(context).apply {
+            runCatching { WebViewHardening.applyNativeProfile(this, profile.id) }
+            WebViewHardening.stripRequestedWithHeader(this)
+
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -114,9 +119,12 @@ fun BrowserScreen(
         }
     }
 
-    // Apply profile settings, Tor security tier, and Document-Start JS spoofing reactively
+    // Apply profile settings, proxy/Tor, ServiceWorker block, and Document-Start JS spoofing reactively
     LaunchedEffect(profile, uiState.securityLevel) {
         val level = uiState.securityLevel
+        ServiceWorkerBlocker.setBlockingEnabled(level != SecurityLevel.STANDARD)
+        WebViewHardening.applyProxy(profile.toProxyConfig())
+
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(level != SecurityLevel.PARANOID)
         cm.setAcceptThirdPartyCookies(webView, level == SecurityLevel.STANDARD)
@@ -159,7 +167,8 @@ fun BrowserScreen(
             viewModel.openProfileManager()
         }
     }
-        // Smooth Burn Session blur-out and dissolve animation
+
+    // Smooth Burn Session blur-out and dissolve animation
     val burnBlur by animateDpAsState(
         targetValue = if (uiState.isBurning) 24.dp else 0.dp,
         animationSpec = MonolithMotion.fluidSpring(),
