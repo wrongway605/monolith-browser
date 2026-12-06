@@ -43,7 +43,7 @@ interface CookieVaultDao {
 
 @Database(
     entities = [BrowserProfile::class, ProfileCookieEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MonolithDatabase : RoomDatabase() {
@@ -59,7 +59,10 @@ abstract class MonolithDatabase : RoomDatabase() {
                     context.applicationContext,
                     MonolithDatabase::class.java,
                     "monolith_vault.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration()
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }
