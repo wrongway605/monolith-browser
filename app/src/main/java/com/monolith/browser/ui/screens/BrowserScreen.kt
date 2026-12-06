@@ -67,6 +67,7 @@ fun BrowserScreen(
     val latestTrackerBlock by rememberUpdatedState(uiState.trackerBlockerEnabled)
 
     var docStartScriptHandler by remember { mutableStateOf<ScriptHandler?>(null) }
+    var lastGoogleMode by remember { mutableStateOf(uiState.googleModeEnabled) }
 
     // Пересоздаём WebView при смене профиля, чтобы привязать отдельный контейнер ProfileStore
     val webView = remember(context, profile.id) {
@@ -120,26 +121,33 @@ fun BrowserScreen(
     }
 
     // Apply profile settings, proxy/Tor, ServiceWorker block, and Document-Start JS spoofing reactively
-    LaunchedEffect(profile, uiState.securityLevel) {
+    LaunchedEffect(profile, uiState.securityLevel, uiState.googleModeEnabled) {
         val level = uiState.securityLevel
-        ServiceWorkerBlocker.setBlockingEnabled(true)
-        
+        val googleMode = uiState.googleModeEnabled
+
+        ServiceWorkerBlocker.setBlockingEnabled(!googleMode)
         WebViewHardening.applyProxy(profile.toProxyConfig())
 
         val cm = CookieManager.getInstance()
-        cm.setAcceptCookie(level != SecurityLevel.PARANOID)
-        cm.setAcceptThirdPartyCookies(webView, level == SecurityLevel.STANDARD)
+        cm.setAcceptCookie(level != SecurityLevel.PARANOID || googleMode)
+        cm.setAcceptThirdPartyCookies(webView, level == SecurityLevel.STANDARD || googleMode)
+
+        val cleanGoogleUa = runCatching {
+            WebSettings.getDefaultUserAgent(context)
+                .replace("; wv)", ")")
+                .replace(Regex("Version/\\d+\\.\\d+\\s+"), "")
+        }.getOrDefault(profile.resolvedUserAgent)
 
         webView.settings.apply {
-            userAgentString = profile.resolvedUserAgent
-            javaScriptEnabled = level != SecurityLevel.PARANOID
-            domStorageEnabled = level != SecurityLevel.PARANOID
-            databaseEnabled = level != SecurityLevel.PARANOID
-            setGeolocationEnabled(level != SecurityLevel.PARANOID)
+            userAgentString = if (googleMode) cleanGoogleUa else profile.resolvedUserAgent
+            javaScriptEnabled = level != SecurityLevel.PARANOID || googleMode
+            domStorageEnabled = level != SecurityLevel.PARANOID || googleMode
+            databaseEnabled = level != SecurityLevel.PARANOID || googleMode
+            setGeolocationEnabled(level != SecurityLevel.PARANOID && !googleMode)
             allowFileAccess = false
             allowContentAccess = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            cacheMode = if (profile.isBurner || level == SecurityLevel.PARANOID) {
+            cacheMode = if (profile.isBurner || (level == SecurityLevel.PARANOID && !googleMode)) {
                 WebSettings.LOAD_NO_CACHE
             } else {
                 WebSettings.LOAD_DEFAULT
@@ -150,14 +158,24 @@ fun BrowserScreen(
         docStartScriptHandler?.remove()
         docStartScriptHandler = null
         if (level != SecurityLevel.PARANOID &&
+            !googleMode &&
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         ) {
-            val script = FingerprintScriptBuilder.build(profile, level)
-            docStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(
-                webView,
-                script,
-                setOf("*")
-            )
+            val script = FingerprintScriptBuilder.build(profile, level, googleMode)
+            if (script.isNotBlank()) {
+                docStartScriptHandler = WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    script,
+                    setOf("*")
+                )
+            }
+        }
+
+        if (lastGoogleMode != googleMode) {
+            lastGoogleMode = googleMode
+            if (!uiState.isShowingNewTab && uiState.currentUrl.isNotBlank()) {
+                webView.reload()
+            }
         }
     }
 
@@ -263,10 +281,12 @@ fun BrowserScreen(
             currentLevel = uiState.securityLevel,
             trackerBlockerEnabled = uiState.trackerBlockerEnabled,
             flagSecureEnabled = uiState.flagSecureEnabled,
+            googleModeEnabled = uiState.googleModeEnabled,
             blockedCount = uiState.blockedTrackersCount,
             onSelectLevel = viewModel::setSecurityLevel,
             onToggleTrackerBlocker = viewModel::toggleTrackerBlocker,
             onToggleFlagSecure = viewModel::toggleFlagSecure,
+            onToggleGoogleMode = viewModel::toggleGoogleMode,
             onDismiss = { showSecuritySheet = false }
         )
     }
