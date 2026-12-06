@@ -15,4 +15,5 @@
   <rect x="0" y="0" width="512" height="512" rx="112" ry="112" fill="#000000" />
   <rect x="146" y="107" width="152" height="258" rx="45" ry="45" fill="#1C1C1E" stroke="#3A3A3C" stroke-width="3" />
   <rect x="214" y="147" width="152" height="258" rx="45" ry="45" fill="url(#glassFill)" stroke="url(#glassRim)" stroke-width="3.5" />
-    
+</svg>
+
