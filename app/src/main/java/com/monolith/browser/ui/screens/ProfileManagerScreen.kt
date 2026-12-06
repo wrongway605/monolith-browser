@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -55,11 +59,17 @@ import com.monolith.browser.data.BrowserProfile
 import com.monolith.browser.data.DevicePreset
 import com.monolith.browser.data.ProxyProtocol
 import com.monolith.browser.data.RegionPreset
+import com.monolith.browser.network.ProfileProxyConfig
+import com.monolith.browser.network.ProxyMode
+import com.monolith.browser.network.ProxyType
+import com.monolith.browser.security.PinSecurityManager
+import com.monolith.browser.ui.profile.TimezonePickerSection
 import com.monolith.browser.ui.theme.MonolithPalette
 import com.monolith.browser.ui.theme.StatusDot
 import com.monolith.browser.ui.theme.TabularMonoStyle
 import com.monolith.browser.ui.theme.liquidGlass
 import com.monolith.browser.ui.theme.tactilePress
+import java.util.TimeZone
 
 @Composable
 fun ProfileManagerScreen(
@@ -71,8 +81,11 @@ fun ProfileManagerScreen(
     onSaveProfile: (BrowserProfile) -> Unit,
     onDeleteProfile: (BrowserProfile) -> Unit
 ) {
+    val context = LocalContext.current
     var editingProfile by remember { mutableStateOf<BrowserProfile?>(null) }
     var showCreateSheet by remember { mutableStateOf(false) }
+    var showPinSheet by remember { mutableStateOf(false) }
+    var pinEnabled by remember { mutableStateOf(PinSecurityManager.isPinEnabled(context)) }
 
     Box(
         modifier = Modifier
@@ -107,19 +120,45 @@ fun ProfileManagerScreen(
                         )
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(MonolithPalette.PureWhite)
-                            .tactilePress { showCreateSheet = true },
-                        contentAlignment = Alignment.Center
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "New Profile",
-                            tint = MonolithPalette.OledBlack
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MonolithPalette.GlassFill)
+                                .border(
+                                    1.dp,
+                                    if (pinEnabled) MonolithPalette.PureWhite else MonolithPalette.SubtleDivider,
+                                    CircleShape
+                                )
+                                .tactilePress { showPinSheet = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (pinEnabled) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = "PIN & Panic Wipe",
+                                tint = if (pinEnabled) MonolithPalette.PureWhite else MonolithPalette.SystemGray,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(MonolithPalette.PureWhite)
+                                .tactilePress { showCreateSheet = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = "New Profile",
+                                tint = MonolithPalette.OledBlack
+                            )
+                        }
                     }
                 }
             }
@@ -195,6 +234,23 @@ fun ProfileManagerScreen(
                 onSaveProfile(saved)
                 showCreateSheet = false
                 editingProfile = null
+            }
+        )
+    }
+
+    if (showPinSheet) {
+        PinSecuritySheet(
+            pinCurrentlyEnabled = pinEnabled,
+            onDismiss = { showPinSheet = false },
+            onSavePins = { mainPin, panicPin ->
+                PinSecurityManager.setPins(context, mainPin, panicPin)
+                pinEnabled = true
+                showPinSheet = false
+            },
+            onDisablePin = {
+                PinSecurityManager.disablePin(context)
+                pinEnabled = false
+                showPinSheet = false
             }
         )
     }
@@ -317,7 +373,7 @@ private fun WalletProfileCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "${device.label}  •  ${profile.primaryLocale}  •  ${profile.proxySummary}",
+                text = "${device.label}  •  ${profile.primaryLocale}  •${profile.proxySummary}",
                 style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp),
                 modifier = Modifier.weight(1f).padding(end = 8.dp)
             )
@@ -359,6 +415,9 @@ private fun ProfileEditorSheet(
                 ?: RegionPreset.GERMANY
         )
     }
+    var timezoneId by remember { mutableStateOf(existing?.timezoneId ?: region.timezoneId) }
+    var primaryLocale by remember { mutableStateOf(existing?.primaryLocale ?: region.primaryLocale) }
+    var acceptLanguage by remember { mutableStateOf(existing?.acceptLanguage ?: region.acceptLanguage) }
     var devicePreset by remember {
         mutableStateOf(existing?.resolvedDevicePreset ?: DevicePreset.PIXEL_9_PRO)
     }
@@ -370,6 +429,21 @@ private fun ProfileEditorSheet(
     var proxyPortText by remember { mutableStateOf((existing?.proxyPort ?: 1080).toString()) }
     var proxyUsername by remember { mutableStateOf(existing?.proxyUsername ?: "") }
     var proxyPassword by remember { mutableStateOf(existing?.proxyPassword ?: "") }
+
+    val parsedPortPreview = proxyPortText.trim().toIntOrNull()?.coerceIn(1, 65535) ?: 1080
+    val liveProxyConfig = when {
+        !proxyEnabled -> ProfileProxyConfig(mode = ProxyMode.DIRECT)
+        proxyProtocol == ProxyProtocol.TOR -> ProfileProxyConfig.torOrbot()
+        proxyHost.isNotBlank() -> ProfileProxyConfig(
+            mode = ProxyMode.CUSTOM_PROXY,
+            type = if (proxyProtocol == ProxyProtocol.SOCKS5) ProxyType.SOCKS5 else ProxyType.HTTP,
+            host = proxyHost.trim(),
+            port = parsedPortPreview,
+            username = proxyUsername.trim(),
+            password = proxyPassword
+        )
+        else -> ProfileProxyConfig(mode = ProxyMode.DIRECT)
+    }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -408,10 +482,29 @@ private fun ProfileEditorSheet(
                     SelectableChip(
                         label = "${preset.isoCode}  ${preset.displayName}",
                         selected = preset == region,
-                        onClick = { region = preset }
+                        onClick = {
+                            region = preset
+                            timezoneId = preset.timezoneId
+                            primaryLocale = preset.primaryLocale
+                            acceptLanguage = preset.acceptLanguage
+                        }
                     )
                 }
             }
+
+            // Manual Timezone Picker + Sync with IP
+            TimezonePickerSection(
+                selectedTimezone = timezoneId,
+                proxyConfig = liveProxyConfig,
+                onTimezoneAndLocaleSelected = { newTz, syncedLocale ->
+                    timezoneId = newTz
+                    if (!syncedLocale.isNullOrBlank()) {
+                        primaryLocale = syncedLocale
+                        val shortLang = syncedLocale.substringBefore("-")
+                        acceptLanguage = "$syncedLocale,$shortLang;q=0.9,en;q=0.8"
+                    }
+                }
+            )
 
             Text("MOBILE DEVICE PRESET (COHERENT HARDWARE)", style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray))
             Row(
@@ -444,14 +537,14 @@ private fun ProfileEditorSheet(
                     style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp)
                 )
                 Text(
-                    text = "GPU: ${devicePreset.webGlVendor} / ${devicePreset.webGlRenderer}",
+                    text = "GPU: ${devicePreset.webGlVendor} / ${devicePreset.webGlRenderer}  •  Locale: $primaryLocale",
                     style = TabularMonoStyle.copy(color = MonolithPalette.SystemGray, fontSize = 11.sp)
                 )
             }
 
             HorizontalDivider(color = MonolithPalette.SubtleDivider)
 
-            // Per-Profile Proxy Routing Section
+            // Per-Profile Proxy / Tor Routing Section
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -459,13 +552,13 @@ private fun ProfileEditorSheet(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(
-                        text = "Dedicated Profile Proxy",
+                        text = "Dedicated Profile Proxy / Tor",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = MonolithPalette.PureWhite
                     )
                     Text(
-                        text = "Route this profile via SOCKS5 or HTTP ProxyController",
+                        text = "Route via SOCKS5, HTTP, or local Tor (Orbot)",
                         fontSize = 12.sp,
                         color = MonolithPalette.SystemGray
                     )
@@ -483,7 +576,10 @@ private fun ProfileEditorSheet(
             }
 
             if (proxyEnabled) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     ProxyProtocol.entries.forEach { proto ->
                         SelectableChip(
                             label = proto.label,
@@ -493,45 +589,65 @@ private fun ProfileEditorSheet(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(modifier = Modifier.weight(2f)) {
-                        MonochromeField(
-                            value = proxyHost,
-                            onValueChange = { proxyHost = it },
-                            label = "Proxy Host / IP"
+                if (proxyProtocol == ProxyProtocol.TOR) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .liquidGlass(shape = RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Tor via Orbot (SOCKS5 127.0.0.1:9050)",
+                            style = TabularMonoStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "Launch Orbot before opening this profile. Native TLS fingerprint is preserved.",
+                            fontSize = 12.sp,
+                            color = MonolithPalette.SystemGray
                         )
                     }
-                    Box(modifier = Modifier.weight(1f)) {
-                        MonochromeField(
-                            value = proxyPortText,
-                            onValueChange = { input -> proxyPortText = input.filter { it.isDigit() }.take(5) },
-                            label = "Port",
-                            keyboardType = KeyboardType.Number
-                        )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(2f)) {
+                            MonochromeField(
+                                value = proxyHost,
+                                onValueChange = { proxyHost = it },
+                                label = "Proxy Host / IP"
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            MonochromeField(
+                                value = proxyPortText,
+                                onValueChange = { input -> proxyPortText = input.filter { it.isDigit() }.take(5) },
+                                label = "Port",
+                                keyboardType = KeyboardType.Number
+                            )
+                        }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(modifier = Modifier.weight(1f)) {
-                        MonochromeField(
-                            value = proxyUsername,
-                            onValueChange = { proxyUsername = it },
-                            label = "Username (Optional)"
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f)) {
-                        MonochromeField(
-                            value = proxyPassword,
-                            onValueChange = { proxyPassword = it },
-                            label = "Password",
-                            isPassword = true
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            MonochromeField(
+                                value = proxyUsername,
+                                onValueChange = { proxyUsername = it },
+                                label = "Username (Optional)"
+                            )
+                        }
+                        Box(modifier = Modifier.weight(1f)) {
+                            MonochromeField(
+                                value = proxyPassword,
+                                onValueChange = { proxyPassword = it },
+                                label = "Password",
+                                isPassword = true
+                            )
+                        }
                     }
                 }
             }
@@ -544,7 +660,12 @@ private fun ProfileEditorSheet(
                     .clip(RoundedCornerShape(22.dp))
                     .background(MonolithPalette.PureWhite)
                     .tactilePress {
-                        val parsedPort = proxyPortText.trim().toIntOrNull()?.coerceIn(1, 65535) ?: 1080
+                        val isTor = proxyProtocol == ProxyProtocol.TOR
+                        val finalHost = if (isTor) "127.0.0.1" else proxyHost.trim()
+                        val finalPort = if (isTor) 9050 else parsedPortPreview
+                        val computedOffset = TimeZone.getTimeZone(timezoneId)
+                            .getOffset(System.currentTimeMillis()) / 60000
+
                         val base = existing ?: BrowserProfile.fromPreset(
                             name = name.ifBlank { "${region.displayName} Profile" },
                             categoryTag = category.ifBlank { "Work" },
@@ -559,10 +680,10 @@ private fun ProfileEditorSheet(
                                 categoryTag = category.ifBlank { "Work" },
                                 notes = notes,
                                 regionPresetName = region.name,
-                                timezoneId = region.timezoneId,
-                                utcOffsetMinutes = region.utcOffsetMinutes,
-                                primaryLocale = region.primaryLocale,
-                                acceptLanguage = region.acceptLanguage,
+                                timezoneId = timezoneId,
+                                utcOffsetMinutes = computedOffset,
+                                primaryLocale = primaryLocale,
+                                acceptLanguage = acceptLanguage,
                                 devicePresetName = devicePreset.name,
                                 platform = devicePreset.platform,
                                 screenWidth = devicePreset.screenWidth,
@@ -574,10 +695,10 @@ private fun ProfileEditorSheet(
                                 longitude = region.longitude,
                                 proxyEnabled = proxyEnabled,
                                 proxyProtocolName = proxyProtocol.name,
-                                proxyHost = proxyHost.trim(),
-                                proxyPort = parsedPort,
-                                proxyUsername = proxyUsername.trim(),
-                                proxyPassword = proxyPassword
+                                proxyHost = finalHost,
+                                proxyPort = finalPort,
+                                proxyUsername = if (isTor) "" else proxyUsername.trim(),
+                                proxyPassword = if (isTor) "" else proxyPassword
                             )
                         )
                     }
@@ -590,6 +711,129 @@ private fun ProfileEditorSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = MonolithPalette.OledBlack
                 )
+            }
+        }
+    }
+}
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PinSecuritySheet(
+    pinCurrentlyEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onSavePins: (mainPin: String, panicPin: String?) -> Unit,
+    onDisablePin: () -> Unit
+) {
+    var mainPin by remember { mutableStateOf("") }
+    var panicPin by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MonolithPalette.OledBlack,
+        contentColor = MonolithPalette.PureWhite,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "App Lock & Panic Wipe",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MonolithPalette.PureWhite
+            )
+            Text(
+                text = "Set a 4-digit unlock PIN. Optional Panic PIN silently wipes all encrypted profiles, cookies, and Keystore keys on entry.",
+                fontSize = 12.sp,
+                color = MonolithPalette.SystemGray
+            )
+
+            MonochromeField(
+                value = mainPin,
+                onValueChange = {
+                    errorText = null
+                    mainPin = it.filter { ch -> ch.isDigit() }.take(4)
+                },
+                label = "Main PIN (4 digits)",
+                keyboardType = KeyboardType.NumberPassword,
+                isPassword = true
+            )
+
+            MonochromeField(
+                value = panicPin,
+                onValueChange = {
+                    errorText = null
+                    panicPin = it.filter { ch -> ch.isDigit() }.take(4)
+                },
+                label = "Panic Wipe PIN (Optional, 4 digits)",
+                keyboardType = KeyboardType.NumberPassword,
+                isPassword = true
+            )
+
+            errorText?.let { err ->
+                Text(
+                    text = err,
+                    color = Color(0xFFFF453A),
+                    fontSize = 12.sp
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MonolithPalette.PureWhite)
+                    .tactilePress {
+                        when {
+                            mainPin.length != 4 -> {
+                                errorText = "Main PIN must be exactly 4 digits."
+                            }
+                            panicPin.isNotEmpty() && panicPin.length != 4 -> {
+                                errorText = "Panic PIN must be 4 digits or left empty."
+                            }
+                            panicPin == mainPin -> {
+                                errorText = "Panic PIN must be different from Main PIN."
+                            }
+                            else -> {
+                                onSavePins(mainPin, panicPin.ifBlank { null })
+                            }
+                        }
+                    }
+                    .padding(vertical = 15.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (pinCurrentlyEnabled) "Update PINs" else "Enable PIN Lock",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MonolithPalette.OledBlack
+                )
+            }
+
+            if (pinCurrentlyEnabled) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .border(1.dp, Color(0xFFFF453A), RoundedCornerShape(22.dp))
+                        .tactilePress(onClick = onDisablePin)
+                        .padding(vertical = 13.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Disable PIN Lock",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFFF453A)
+                    )
+                }
             }
         }
     }
