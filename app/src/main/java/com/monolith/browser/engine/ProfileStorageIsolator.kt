@@ -3,6 +3,9 @@ package com.monolith.browser.engine
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
+import androidx.webkit.ProxyConfig
+import androidx.webkit.ProxyController
+import androidx.webkit.WebViewFeature
 import com.monolith.browser.data.BrowserProfile
 import com.monolith.browser.data.CookieVaultDao
 import com.monolith.browser.data.ProfileCookieEntity
@@ -10,12 +13,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import kotlin.coroutines.resume
 
 class ProfileStorageIsolator(
     private val cookieVaultDao: CookieVaultDao
 ) {
     private val visitedOrigins = ConcurrentHashMap.newKeySet<String>()
+    private val directExecutor = Executor { command -> command.run() }
 
     fun recordVisitedOrigin(origin: String) {
         if (origin.startsWith("http://") || origin.startsWith("https://")) {
@@ -28,17 +33,69 @@ class ProfileStorageIsolator(
         incoming: BrowserProfile,
         webView: WebView?
     ) {
-        // 1. Persist outgoing profile's cookies if not a burner
+        // 1. Snapshot outgoing cookies if persistent
         if (outgoing != null && !outgoing.isBurner) {
             snapshotCookies(outgoing.id)
         }
 
-        // 2. Wipe active WebView storage & cookies completely
+        // 2. Wipe active WebView storage, cookies, and caches
         wipeActiveSession(webView)
 
-        // 3. Restore incoming profile's isolated cookies if not a burner
+        // 3. Apply or clear WebView-level proxy routing before restoring session
+        applyProxyForProfile(incoming)
+
+        // 4. Restore incoming profile's isolated cookies if persistent
         if (!incoming.isBurner) {
             restoreCookies(incoming.id)
+        }
+    }
+
+    suspend fun applyProxyForProfile(profile: BrowserProfile) {
+        withContext(Dispatchers.Main) {
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                return@withContext
+            }
+            val controller = ProxyController.getInstance()
+            if (profile.hasValidProxy) {
+                val proxyRule = "${profile.resolvedProxyProtocol.scheme}://${profile.proxyHost.trim()}:${profile.proxyPort}"
+                val proxyConfig = runCatching {
+                    ProxyConfig.Builder()
+                        .addProxyRule(proxyRule)
+                        .build()
+                }.getOrNull() ?: return@withContext
+
+                suspendCancellableCoroutine { cont ->
+                    runCatching {
+                        controller.setProxyOverride(proxyConfig, directExecutor) {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }.onFailure {
+                        if (cont.isActive) cont.resume(Unit)
+                    }
+                }
+            } else {
+                clearProxyOnMain(controller)
+            }
+        }
+    }
+
+    suspend fun clearProxy() {
+        withContext(Dispatchers.Main) {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+                clearProxyOnMain(ProxyController.getInstance())
+            }
+        }
+    }
+
+    private suspend fun clearProxyOnMain(controller: ProxyController) {
+        suspendCancellableCoroutine { cont ->
+            runCatching {
+                controller.clearProxyOverride(directExecutor) {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }.onFailure {
+                if (cont.isActive) cont.resume(Unit)
+            }
         }
     }
 
