@@ -358,6 +358,13 @@ object FingerprintScriptBuilder {
                 }
               };
 
+              const getSpoofWallDate = (dateObj) => {
+                const ts = dateObj.getTime();
+                if (Number.isNaN(ts)) return null;
+                const off = getSpoofOffset(dateObj);
+                return new OrigDate(ts - off * 60000);
+              };
+
               const isLocalDateString = (str) => {
                 if (typeof str !== 'string') return false;
                 const s = str.trim();
@@ -443,6 +450,53 @@ object FingerprintScriptBuilder {
               OrigDate.prototype.getTimezoneOffset = maskFn(function() {
                 return getSpoofOffset(this);
               }, 'getTimezoneOffset');
+
+              const localGetters = {
+                getFullYear: (w) => w.getUTCFullYear(),
+                getYear: (w) => w.getUTCFullYear() - 1900,
+                getMonth: (w) => w.getUTCMonth(),
+                getDate: (w) => w.getUTCDate(),
+                getDay: (w) => w.getUTCDay(),
+                getHours: (w) => w.getUTCHours(),
+                getMinutes: (w) => w.getUTCMinutes(),
+                getSeconds: (w) => w.getUTCSeconds(),
+                getMilliseconds: (w) => w.getUTCMilliseconds()
+              };
+              Object.keys(localGetters).forEach((fnName) => {
+                const fn = localGetters[fnName];
+                OrigDate.prototype[fnName] = maskFn(function() {
+                  const w = getSpoofWallDate(this);
+                  if (!w) return NaN;
+                  return fn(w);
+                }, fnName);
+              });
+
+              const localSetters = {
+                setFullYear: (w, a) => w.setUTCFullYear.apply(w, a),
+                setYear: (w, a) => {
+                  const yr = a[0];
+                  const full = (typeof yr === 'number' && yr >= 0 && yr <= 99) ? yr + 1900 : yr;
+                  return w.setUTCFullYear(full);
+                },
+                setMonth: (w, a) => w.setUTCMonth.apply(w, a),
+                setDate: (w, a) => w.setUTCDate.apply(w, a),
+                setHours: (w, a) => w.setUTCHours.apply(w, a),
+                setMinutes: (w, a) => w.setUTCMinutes.apply(w, a),
+                setSeconds: (w, a) => w.setUTCSeconds.apply(w, a),
+                setMilliseconds: (w, a) => w.setUTCMilliseconds.apply(w, a)
+              };
+              Object.keys(localSetters).forEach((fnName) => {
+                const setter = localSetters[fnName];
+                OrigDate.prototype[fnName] = maskFn(function() {
+                  const w = getSpoofWallDate(this);
+                  if (!w) return NaN;
+                  setter(w, Array.from(arguments));
+                  const off = getSpoofOffset(new OrigDate(w.getTime()));
+                  const nextTs = w.getTime() + (Number.isNaN(off) ? 0 : off * 60000);
+                  this.setTime(nextTs);
+                  return nextTs;
+                }, fnName);
+              });
 
               OrigDate.prototype.toString = maskFn(function() {
                 if (Number.isNaN(this.getTime())) return 'Invalid Date';
@@ -762,9 +816,14 @@ object FingerprintScriptBuilder {
                   'const OD=self.Date;const ogto=OD.prototype.getTimezoneOffset;const odp=OD.parse;const ODTF=self.Intl.DateTimeFormat;',
                   'const nf=new ODTF("en-US",{timeZone:TZ,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});',
                   'const gso=(d)=>{try{const ts=d.getTime();if(Number.isNaN(ts))return NaN;const m={};nf.formatToParts(d).forEach(p=>{m[p.type]=p.value;});const h=m.hour==="24"?0:parseInt(m.hour,10);const au=OD.UTC(parseInt(m.year,10),parseInt(m.month,10)-1,parseInt(m.day,10),h,parseInt(m.minute,10),parseInt(m.second,10));return Math.round((Math.floor(ts/1000)*1000-au)/60000);}catch(_){return OFF;}};',
+                  'const gsw=(d)=>{const ts=d.getTime();if(Number.isNaN(ts))return null;return new OD(ts-gso(d)*60000);};',
                   'const ild=(s)=>{if(typeof s!=="string")return false;const t=s.trim();if(!t||/^\\d{4}-\\d{2}-\\d{2}$/.test(t)||/(Z|GMT|UTC|[+-]\\d{2}:?\\d{2})\\s*$/i.test(t))return false;return true;};',
                   'const sh=(d)=>{const ts=d.getTime();if(Number.isNaN(ts))return d;const ro=ogto.call(d),so=gso(d);if(Number.isNaN(so))return d;const d2=new OD(ts+(so-ro)*60000);const so2=gso(d2);return(!Number.isNaN(so2)&&so2!==so)?new OD(ts+(so2-ro)*60000):d2;};',
                   'OD.prototype.getTimezoneOffset=function(){return gso(this);};',
+                  'const lg={getFullYear:w=>w.getUTCFullYear(),getYear:w=>w.getUTCFullYear()-1900,getMonth:w=>w.getUTCMonth(),getDate:w=>w.getUTCDate(),getDay:w=>w.getUTCDay(),getHours:w=>w.getUTCHours(),getMinutes:w=>w.getUTCMinutes(),getSeconds:w=>w.getUTCSeconds(),getMilliseconds:w=>w.getUTCMilliseconds()};',
+                  'Object.keys(lg).forEach(k=>{OD.prototype[k]=function(){const w=gsw(this);return w?lg[k](w):NaN;};});',
+                  'const ls={setFullYear:(w,a)=>w.setUTCFullYear.apply(w,a),setYear:(w,a)=>w.setUTCFullYear((typeof a[0]==="number"&&a[0]>=0&&a[0]<=99)?a[0]+1900:a[0]),setMonth:(w,a)=>w.setUTCMonth.apply(w,a),setDate:(w,a)=>w.setUTCDate.apply(w,a),setHours:(w,a)=>w.setUTCHours.apply(w,a),setMinutes:(w,a)=>w.setUTCMinutes.apply(w,a),setSeconds:(w,a)=>w.setUTCSeconds.apply(w,a),setMilliseconds:(w,a)=>w.setUTCMilliseconds.apply(w,a)};',
+                  'Object.keys(ls).forEach(k=>{OD.prototype[k]=function(){const w=gsw(this);if(!w)return NaN;ls[k](w,Array.from(arguments));const off=gso(new OD(w.getTime()));const nt=w.getTime()+(Number.isNaN(off)?0:off*60000);this.setTime(nt);return nt;};});',
                   'OD.parse=function(s){return ild(s)?sh(new OD(s)).getTime():odp.apply(OD,arguments);};',
                   'self.Date=new Proxy(OD,{construct(t,a,nt){const target=nt===self.Date?t:nt;if(a.length>=2||(a.length===1&&ild(a[0])))return sh(Reflect.construct(t,a,target));return Reflect.construct(t,a,target);}});',
                   'const pi=(n,ft)=>{const O=self.Intl&&self.Intl[n];if(!O)return;const fa=(a)=>{const x=Array.from(a);if(x[0]===undefined)x[0]=LOC;if(ft&&(!x[1]||x[1].timeZone===undefined))x[1]=Object.assign({},x[1]||{},{timeZone:TZ});return x;};self.Intl[n]=new Proxy(O,{construct(t,a){return Reflect.construct(t,fa(a),t);},apply(t,th,a){return Reflect.apply(t,th,fa(a));}});};',
