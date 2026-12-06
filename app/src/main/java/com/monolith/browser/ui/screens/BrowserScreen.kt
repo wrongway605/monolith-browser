@@ -159,8 +159,7 @@ fun BrowserScreen(
             viewModel.openProfileManager()
         }
     }
-
-    // Smooth Burn Session blur-out and dissolve animation
+        // Smooth Burn Session blur-out and dissolve animation
     val burnBlur by animateDpAsState(
         targetValue = if (uiState.isBurning) 24.dp else 0.dp,
         animationSpec = MonolithMotion.fluidSpring(),
