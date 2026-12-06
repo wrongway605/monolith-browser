@@ -315,9 +315,7 @@ private fun WalletProfileCard(
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+}@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProfileEditorSheet(
     existing: BrowserProfile?,
@@ -482,4 +480,40 @@ private fun MonochromeField(
         singleLine = true,
         shape = RoundedCornerShape(16.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedTextColor = MonolithPalette.Pur
+            focusedTextColor = MonolithPalette.PureWhite,
+            unfocusedTextColor = MonolithPalette.PureWhite,
+            focusedBorderColor = MonolithPalette.PureWhite,
+            unfocusedBorderColor = MonolithPalette.SubtleDivider,
+            cursorColor = MonolithPalette.PureWhite
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun SelectableChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) MonolithPalette.PureWhite else MonolithPalette.GlassFill)
+            .border(
+                1.dp,
+                if (selected) MonolithPalette.PureWhite else MonolithPalette.SubtleDivider,
+                RoundedCornerShape(16.dp)
+            )
+            .tactilePress(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) MonolithPalette.OledBlack else MonolithPalette.PureWhite
+        )
+    }
+}
+
