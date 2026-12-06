@@ -1,0 +1,80 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back Monolith Slab: Matte Dark Charcoal (#1C1C1E) with Subtle Border (#3A3A3C) -->
+    <path
+        android:fillColor="#FF1C1C1E"
+        android:pathData="M42.5,27.5 H53.5 A8,8 0 0,1 61.5,35.5 V65.5 A8,8 0 0,1 53.5,73.5 H42.5 A8,8 0 0,1 34.5,65.5 V35.5 A8,8 0 0,1 42.5,27.5 Z"
+        android:strokeColor="#FF3A3A3C"
+        android:strokeWidth="0.65" />
+
+    <!-- Subtle Cast Shadow Clipped Strictly to Back Slab -->
+    <group>
+        <clip-path
+            android:pathData="M42.5,27.5 H53.5 A8,8 0 0,1 61.5,35.5 V65.5 A8,8 0 0,1 53.5,73.5 H42.5 A8,8 0 0,1 34.5,65.5 V35.5 A8,8 0 0,1 42.5,27.5 Z" />
+        <path
+            android:fillColor="#59000000"
+            android:pathData="M53,36 H64 A8,8 0 0,1 72,44 V74 A8,8 0 0,1 64,82 H53 A8,8 0 0,1 45,74 V44 A8,8 0 0,1 53,36 Z" />
+    </group>
+
+    <!-- Front Monolith Slab: Translucent Frosted White Liquid Glass Fill -->
+    <path
+        android:pathData="M54.5,34.5 H65.5 A8,8 0 0,1 73.5,42.5 V72.5 A8,8 0 0,1 65.5,80.5 H54.5 A8,8 0 0,1 46.5,72.5 V42.5 A8,8 0 0,1 54.5,34.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="73.5"
+                android:endY="80.5"
+                android:startX="46.5"
+                android:startY="34.5"
+                android:type="linear">
+                <item android:color="#8FFFFFFF" android:offset="0.0" />
+                <item android:color="#38FFFFFF" android:offset="0.4" />
+                <item android:color="#1FFFFFFF" android:offset="0.78" />
+                <item android:color="#47FFFFFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Inner Upper Glass Sheen Clipped to Front Slab -->
+    <group>
+        <clip-path
+            android:pathData="M54.5,34.5 H65.5 A8,8 0 0,1 73.5,42.5 V72.5 A8,8 0 0,1 65.5,80.5 H54.5 A8,8 0 0,1 46.5,72.5 V42.5 A8,8 0 0,1 54.5,34.5 Z" />
+        <path
+            android:pathData="M46.5,34.5 H73.5 V54 H46.5 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="60"
+                    android:endY="54"
+                    android:startX="60"
+                    android:startY="34.5"
+                    android:type="linear">
+                    <item android:color="#42FFFFFF" android:offset="0.0" />
+                    <item android:color="#00FFFFFF" android:offset="1.0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+
+    <!-- Front Monolith Slab: Crisp Specular White Rim Highlight -->
+    <path
+        android:pathData="M54.5,34.5 H65.5 A8,8 0 0,1 73.5,42.5 V72.5 A8,8 0 0,1 65.5,80.5 H54.5 A8,8 0 0,1 46.5,72.5 V42.5 A8,8 0 0,1 54.5,34.5 Z"
+        android:strokeWidth="0.75">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="73.5"
+                android:endY="80.5"
+                android:startX="46.5"
+                android:startY="34.5"
+                android:type="linear">
+                <item android:color="#F5FFFFFF" android:offset="0.0" />
+                <item android:color="#52FFFFFF" android:offset="0.35" />
+                <item android:color="#24FFFFFF" android:offset="0.68" />
+                <item android:color="#9EFFFFFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
