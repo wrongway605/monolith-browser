@@ -2,6 +2,9 @@ package com.monolith.browser.data
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import com.monolith.browser.network.ProfileProxyConfig
+import com.monolith.browser.network.ProxyMode
+import com.monolith.browser.network.ProxyType
 import java.util.UUID
 import kotlin.random.Random
 
@@ -15,11 +18,11 @@ enum class SecurityLevel(
     ),
     SAFER(
         title = "Safer",
-        subtitle = "Blocks 3P cookies, strips tracking params & strict WebRTC block."
+        subtitle = "Blocks 3P cookies, ServiceWorkers, tracking params & WebRTC."
     ),
     PARANOID(
         title = "Paranoid",
-        subtitle = "No JavaScript, HTTPS-only, blocks remote fonts, auto-wipes."
+        subtitle = "No JavaScript, HTTPS-only, blocks remote fonts & SW, auto-wipes."
     )
 }
 
@@ -28,7 +31,8 @@ enum class ProxyProtocol(
     val scheme: String
 ) {
     SOCKS5("SOCKS5", "socks5"),
-    HTTP("HTTP", "http")
+    HTTP("HTTP", "http"),
+    TOR("Tor (Orbot)", "socks5")
 }
 
 /**
@@ -197,14 +201,32 @@ data class BrowserProfile(
             .getOrDefault(ProxyProtocol.SOCKS5)
 
     val hasValidProxy: Boolean
-        get() = proxyEnabled && proxyHost.isNotBlank() && proxyPort in 1..65535
+        get() = proxyEnabled && (
+            resolvedProxyProtocol == ProxyProtocol.TOR ||
+                (proxyHost.isNotBlank() && proxyPort in 1..65535)
+            )
 
     val proxySummary: String
-        get() = if (hasValidProxy) {
-            "${resolvedProxyProtocol.label} ${proxyHost.trim()}:$proxyPort"
-        } else {
-            "Direct / System"
+        get() = when {
+            !proxyEnabled -> "Direct / System"
+            resolvedProxyProtocol == ProxyProtocol.TOR -> "Tor (Orbot 127.0.0.1:9050)"
+            hasValidProxy -> "${resolvedProxyProtocol.label} ${proxyHost.trim()}:$proxyPort"
+            else -> "Direct / System"
         }
+
+    fun toProxyConfig(): ProfileProxyConfig = when {
+        !proxyEnabled -> ProfileProxyConfig(mode = ProxyMode.DIRECT)
+        resolvedProxyProtocol == ProxyProtocol.TOR -> ProfileProxyConfig.torOrbot()
+        hasValidProxy -> ProfileProxyConfig(
+            mode = ProxyMode.CUSTOM_PROXY,
+            type = if (resolvedProxyProtocol == ProxyProtocol.SOCKS5) ProxyType.SOCKS5 else ProxyType.HTTP,
+            host = proxyHost.trim(),
+            port = proxyPort,
+            username = proxyUsername,
+            password = proxyPassword
+        )
+        else -> ProfileProxyConfig(mode = ProxyMode.DIRECT)
+    }
 
     companion object {
         fun fromPreset(
