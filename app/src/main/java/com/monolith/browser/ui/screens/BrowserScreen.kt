@@ -122,7 +122,8 @@ fun BrowserScreen(
     // Apply profile settings, proxy/Tor, ServiceWorker block, and Document-Start JS spoofing reactively
     LaunchedEffect(profile, uiState.securityLevel) {
         val level = uiState.securityLevel
-        ServiceWorkerBlocker.setBlockingEnabled(level != SecurityLevel.STANDARD)
+        ServiceWorkerBlocker.setBlockingEnabled(true)
+        
         WebViewHardening.applyProxy(profile.toProxyConfig())
 
         val cm = CookieManager.getInstance()
