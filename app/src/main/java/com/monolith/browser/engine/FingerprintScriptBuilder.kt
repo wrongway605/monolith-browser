@@ -20,6 +20,7 @@ object FingerprintScriptBuilder {
               if (window.__monolithV2Injected) return;
 
               const spoofedFns = new WeakMap();
+              const patchedGlProtos = new WeakSet();
               const maskFn = (fn, name) => {
                 spoofedFns.set(fn, 'function ' + name + '() { [native code] }');
                 return fn;
@@ -56,18 +57,28 @@ object FingerprintScriptBuilder {
                   $hardwareScript
 
                   // 13. Propagate patches into dynamically created & phantom iframes
-                  const patchNodeIframes = (node) => {
-                    if (!node) return;
+                  const patchAllFrames = () => {
                     try {
-                      if (node.tagName === 'IFRAME' && node.contentWindow) {
-                        patchWindow(node.contentWindow);
-                      } else if (node.querySelectorAll) {
-                        const list = node.querySelectorAll('iframe');
-                        for (let i = 0; i < list.length; i++) {
-                          if (list[i].contentWindow) patchWindow(list[i].contentWindow);
-                        }
+                      for (let i = 0; i < win.length; i++) {
+                        if (win[i]) patchWindow(win[i]);
                       }
                     } catch (_) {}
+                  };
+
+                  const patchNodeIframes = (node) => {
+                    if (node) {
+                      try {
+                        if (node.tagName === 'IFRAME' && node.contentWindow) {
+                          patchWindow(node.contentWindow);
+                        } else if (node.querySelectorAll) {
+                          const list = node.querySelectorAll('iframe');
+                          for (let i = 0; i < list.length; i++) {
+                            if (list[i].contentWindow) patchWindow(list[i].contentWindow);
+                          }
+                        }
+                      } catch (_) {}
+                    }
+                    patchAllFrames();
                   };
 
                   if (win.Node && win.Node.prototype) {
@@ -106,6 +117,28 @@ object FingerprintScriptBuilder {
                         patchNodeIframes(el);
                         return res;
                       }, 'insertAdjacentElement');
+                    }
+
+                    if (win.Element.prototype.insertAdjacentHTML) {
+                      const origIAH = win.Element.prototype.insertAdjacentHTML;
+                      win.Element.prototype.insertAdjacentHTML = maskFn(function() {
+                        const res = origIAH.apply(this, arguments);
+                        patchNodeIframes(this);
+                        if (this.parentNode) patchNodeIframes(this.parentNode);
+                        return res;
+                      }, 'insertAdjacentHTML');
+                    }
+
+                    const innerHtmlDesc = Object.getOwnPropertyDescriptor(win.Element.prototype, 'innerHTML');
+                    if (innerHtmlDesc && innerHtmlDesc.set) {
+                      Object.defineProperty(win.Element.prototype, 'innerHTML', {
+                        get: innerHtmlDesc.get,
+                        set: maskFn(function(html) {
+                          innerHtmlDesc.set.call(this, html);
+                          patchNodeIframes(this);
+                        }, 'set innerHTML'),
+                        configurable: true
+                      });
                     }
                   }
 
@@ -511,9 +544,10 @@ object FingerprintScriptBuilder {
                 return origToDataURL.apply(this, arguments);
               }, 'toDataURL');
 
-              // 6. WebGL Vendor & Renderer Matching Device Preset
+              // 6. WebGL Vendor & Renderer Matching Device Preset (Proto + getContext)
               const patchWebGL = (proto) => {
-                if (!proto || !proto.getParameter) return;
+                if (!proto || !proto.getParameter || patchedGlProtos.has(proto)) return;
+                patchedGlProtos.add(proto);
                 const origGetParam = proto.getParameter;
                 proto.getParameter = maskFn(function(param) {
                   if (param === 37445) return SPOOF_VENDOR;
@@ -523,6 +557,24 @@ object FingerprintScriptBuilder {
               };
               if (typeof win.WebGLRenderingContext !== 'undefined') patchWebGL(win.WebGLRenderingContext.prototype);
               if (typeof win.WebGL2RenderingContext !== 'undefined') patchWebGL(win.WebGL2RenderingContext.prototype);
+
+              const patchGetContext = (proto) => {
+                if (!proto || !proto.getContext) return;
+                const origGetContext = proto.getContext;
+                proto.getContext = maskFn(function(type) {
+                  const ctx = origGetContext.apply(this, arguments);
+                  if (ctx && typeof type === 'string' && type.toLowerCase().includes('webgl')) {
+                    patchWebGL(Object.getPrototypeOf(ctx));
+                  }
+                  return ctx;
+                }, 'getContext');
+              };
+              if (win.HTMLCanvasElement && win.HTMLCanvasElement.prototype) {
+                patchGetContext(win.HTMLCanvasElement.prototype);
+              }
+              if (typeof win.OffscreenCanvas !== 'undefined' && win.OffscreenCanvas.prototype) {
+                patchGetContext(win.OffscreenCanvas.prototype);
+              }
 
               // 7. AudioContext Deterministic Micro-Noise
               const noisedBuffers = new WeakSet();
