@@ -4,22 +4,86 @@ import com.monolith.browser.data.BrowserProfile
 import com.monolith.browser.data.SecurityLevel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.TimeZone
 
 object FingerprintScriptBuilder {
 
     fun build(profile: BrowserProfile, securityLevel: SecurityLevel): String {
         if (securityLevel == SecurityLevel.PARANOID) return ""
 
-        val coreScript = buildIdentityAndDisplayScript(profile, securityLevel)
+        val identityScript = buildIdentityAndDisplayScript(profile, securityLevel)
         val hardwareScript = buildAntiLinkingHardwareScript(profile)
 
         return """
             (function() {
+              'use strict';
               if (window.__monolithV2Injected) return;
-              Object.defineProperty(window, '__monolithV2Injected', { value: true, configurable: false });
 
-              $coreScript
-              $hardwareScript
+              const spoofedFns = new WeakMap();
+              const maskFn = (fn, name) => {
+                spoofedFns.set(fn, 'function ' + name + '() { [native code] }');
+                return fn;
+              };
+
+              const patchWindow = (win) => {
+                if (!win) return;
+                try {
+                  if (win.__monolithV2Injected) return;
+                  Object.defineProperty(win, '__monolithV2Injected', {
+                    value: true,
+                    configurable: false,
+                    enumerable: false
+                  });
+                } catch (_) {
+                  return;
+                }
+
+                try {
+                  // 0. Mask Function.prototype.toString() as [native code]
+                  const nativeToString = win.Function.prototype.toString;
+                  const patchedToString = new Proxy(nativeToString, {
+                    apply(target, thisArg, args) {
+                      if (spoofedFns.has(thisArg)) {
+                        return spoofedFns.get(thisArg);
+                      }
+                      return Reflect.apply(target, thisArg, args);
+                    }
+                  });
+                  spoofedFns.set(patchedToString, 'function toString() { [native code] }');
+                  win.Function.prototype.toString = patchedToString;
+
+                  $identityScript
+                  $hardwareScript
+
+                  // 13. Propagate patches into dynamically created iframes
+                  if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
+                    const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
+                    if (cwDesc && cwDesc.get) {
+                      Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {
+                        get: maskFn(function() {
+                          const cw = cwDesc.get.call(this);
+                          if (cw) patchWindow(cw);
+                          return cw;
+                        }, 'get contentWindow'),
+                        configurable: true
+                      });
+                    }
+                    const cdDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentDocument');
+                    if (cdDesc && cdDesc.get) {
+                      Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentDocument', {
+                        get: maskFn(function() {
+                          const cd = cdDesc.get.call(this);
+                          if (cd && cd.defaultView) patchWindow(cd.defaultView);
+                          return cd;
+                        }, 'get contentDocument'),
+                        configurable: true
+                      });
+                    }
+                  }
+                } catch (_) {}
+              };
+
+              patchWindow(window);
             })();
         """.trimIndent()
     }
@@ -43,7 +107,11 @@ object FingerprintScriptBuilder {
         val jsPlatformVer = JSONObject.quote(device.platformVersion)
         val jsChromeMajor = JSONObject.quote(device.chromeMajorVersion)
         val jsChromeFull = JSONObject.quote(device.chromeFullVersion)
-        val jsTzOffset = -profile.utcOffsetMinutes
+
+        val liveOffsetMinutes = TimeZone.getTimeZone(profile.timezoneId)
+            .getOffset(System.currentTimeMillis()) / 60000
+        val jsTzOffset = -liveOffsetMinutes
+
         val seed = (profile.canvasSeed and 0x7FFFFFFFL).toInt()
         val blockMediaCapture = securityLevel == SecurityLevel.SAFER
 
@@ -77,10 +145,13 @@ object FingerprintScriptBuilder {
               }
 
               // 1. Navigator & Client Hints (navigator.userAgentData)
-              const navProto = Object.getPrototypeOf(navigator);
+              const navProto = Object.getPrototypeOf(win.navigator);
               const defineNav = (prop, getter) => {
                 try {
-                  Object.defineProperty(navProto, prop, { get: getter, configurable: true });
+                  Object.defineProperty(navProto, prop, {
+                    get: maskFn(getter, 'get ' + prop),
+                    configurable: true
+                  });
                 } catch (_) {}
               };
               defineNav('language', () => SPOOF_LOCALE);
@@ -105,7 +176,7 @@ object FingerprintScriptBuilder {
                 brands: uaBrands,
                 mobile: true,
                 platform: 'Android',
-                getHighEntropyValues: function() {
+                getHighEntropyValues: maskFn(function() {
                   return Promise.resolve({
                     brands: uaBrands,
                     mobile: true,
@@ -118,18 +189,21 @@ object FingerprintScriptBuilder {
                     fullVersionList: uaFullBrands,
                     wow64: false
                   });
-                },
-                toJSON: function() {
+                }, 'getHighEntropyValues'),
+                toJSON: maskFn(function() {
                   return { brands: uaBrands, mobile: true, platform: 'Android' };
-                }
+                }, 'toJSON')
               };
               defineNav('userAgentData', () => uaDataObj);
 
               // 2. Coherent Mobile Screen & Pixel Ratio
-              const screenProto = Object.getPrototypeOf(window.screen);
+              const screenProto = Object.getPrototypeOf(win.screen);
               const defineScreen = (prop, val) => {
                 try {
-                  Object.defineProperty(screenProto, prop, { get: () => val, configurable: true });
+                  Object.defineProperty(screenProto, prop, {
+                    get: maskFn(() => val, 'get ' + prop),
+                    configurable: true
+                  });
                 } catch (_) {}
               };
               defineScreen('width', SPOOF_W);
@@ -137,26 +211,32 @@ object FingerprintScriptBuilder {
               defineScreen('availWidth', SPOOF_W);
               defineScreen('availHeight', SPOOF_H);
               try {
-                Object.defineProperty(window, 'devicePixelRatio', { get: () => SPOOF_DPR, configurable: true });
+                Object.defineProperty(win, 'devicePixelRatio', {
+                  get: maskFn(() => SPOOF_DPR, 'get devicePixelRatio'),
+                  configurable: true
+                });
               } catch (_) {}
 
               // 3. Timezone & Intl Overrides
-              const origResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
-              Intl.DateTimeFormat.prototype.resolvedOptions = function() {
+              const origResolvedOptions = win.Intl.DateTimeFormat.prototype.resolvedOptions;
+              win.Intl.DateTimeFormat.prototype.resolvedOptions = maskFn(function() {
                 const opts = origResolvedOptions.apply(this, arguments);
                 return Object.assign({}, opts, { timeZone: SPOOF_TZ, locale: SPOOF_LOCALE });
-              };
-              Date.prototype.getTimezoneOffset = function() {
+              }, 'resolvedOptions');
+              win.Date.prototype.getTimezoneOffset = maskFn(function() {
                 return SPOOF_TZ_OFFSET;
-              };
+              }, 'getTimezoneOffset');
 
               // 4. Strict WebRTC Block Across ALL Security Levels
-              const blockedRtc = function() {
-                throw new DOMException('WebRTC is blocked by Monolith Anti-Linking.', 'SecurityError');
-              };
+              const blockedRtc = maskFn(function() {
+                throw new win.DOMException('WebRTC is blocked by Monolith Anti-Linking.', 'SecurityError');
+              }, 'RTCPeerConnection');
               ['RTCPeerConnection', 'webkitRTCPeerConnection', 'mozRTCPeerConnection', 'RTCDataChannel'].forEach((key) => {
                 try {
-                  Object.defineProperty(window, key, { get: () => blockedRtc, configurable: true });
+                  Object.defineProperty(win, key, {
+                    get: maskFn(() => blockedRtc, 'get ' + key),
+                    configurable: true
+                  });
                 } catch (_) {}
               });
         """.trimIndent()
@@ -187,31 +267,31 @@ object FingerprintScriptBuilder {
                   ctx.putImageData(imageData, 0, 0);
                 } catch (_) {}
               };
-              const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-              HTMLCanvasElement.prototype.toDataURL = function() {
+              const origToDataURL = win.HTMLCanvasElement.prototype.toDataURL;
+              win.HTMLCanvasElement.prototype.toDataURL = maskFn(function() {
                 const ctx = this.getContext('2d');
                 if (ctx) applyCanvasNoise(ctx, this.width, this.height);
                 return origToDataURL.apply(this, arguments);
-              };
+              }, 'toDataURL');
 
               // 6. WebGL Vendor & Renderer Matching Device Preset
               const patchWebGL = (proto) => {
                 if (!proto || !proto.getParameter) return;
                 const origGetParam = proto.getParameter;
-                proto.getParameter = function(param) {
+                proto.getParameter = maskFn(function(param) {
                   if (param === 37445) return SPOOF_VENDOR;
                   if (param === 37446) return SPOOF_RENDERER;
                   return origGetParam.apply(this, arguments);
-                };
+                }, 'getParameter');
               };
-              if (typeof WebGLRenderingContext !== 'undefined') patchWebGL(WebGLRenderingContext.prototype);
-              if (typeof WebGL2RenderingContext !== 'undefined') patchWebGL(WebGL2RenderingContext.prototype);
+              if (typeof win.WebGLRenderingContext !== 'undefined') patchWebGL(win.WebGLRenderingContext.prototype);
+              if (typeof win.WebGL2RenderingContext !== 'undefined') patchWebGL(win.WebGL2RenderingContext.prototype);
 
               // 7. AudioContext Deterministic Micro-Noise
               const noisedBuffers = new WeakSet();
-              if (typeof AudioBuffer !== 'undefined' && AudioBuffer.prototype.getChannelData) {
-                const origGetChannelData = AudioBuffer.prototype.getChannelData;
-                AudioBuffer.prototype.getChannelData = function(channel) {
+              if (typeof win.AudioBuffer !== 'undefined' && win.AudioBuffer.prototype.getChannelData) {
+                const origGetChannelData = win.AudioBuffer.prototype.getChannelData;
+                win.AudioBuffer.prototype.getChannelData = maskFn(function(channel) {
                   const data = origGetChannelData.apply(this, arguments);
                   if (data && !noisedBuffers.has(this)) {
                     noisedBuffers.add(this);
@@ -222,11 +302,11 @@ object FingerprintScriptBuilder {
                     }
                   }
                   return data;
-                };
+                }, 'getChannelData');
               }
-              if (typeof AnalyserNode !== 'undefined' && AnalyserNode.prototype.getFloatFrequencyData) {
-                const origFreqData = AnalyserNode.prototype.getFloatFrequencyData;
-                AnalyserNode.prototype.getFloatFrequencyData = function(array) {
+              if (typeof win.AnalyserNode !== 'undefined' && win.AnalyserNode.prototype.getFloatFrequencyData) {
+                const origFreqData = win.AnalyserNode.prototype.getFloatFrequencyData;
+                win.AnalyserNode.prototype.getFloatFrequencyData = maskFn(function(array) {
                   origFreqData.apply(this, arguments);
                   if (array && array.length > 0) {
                     const rand = mulberry32(SEED ^ array.length);
@@ -235,7 +315,7 @@ object FingerprintScriptBuilder {
                       array[i] = array[i] + ((rand() - 0.5) * 0.0002);
                     }
                   }
-                };
+                }, 'getFloatFrequencyData');
               }
 
               // 8. ClientRects Sub-Pixel Deterministic Jitter (+/- 0.0001)
@@ -251,8 +331,8 @@ object FingerprintScriptBuilder {
                 const ny = r.y + jitterY;
                 const nw = r.width > 0 ? r.width + jitterW : r.width;
                 const nh = r.height > 0 ? r.height + jitterH : r.height;
-                if (typeof DOMRect === 'function') {
-                  return new DOMRect(nx, ny, nw, nh);
+                if (typeof win.DOMRect === 'function') {
+                  return new win.DOMRect(nx, ny, nw, nh);
                 }
                 return {
                   x: nx, y: ny, width: nw, height: nh,
@@ -261,12 +341,13 @@ object FingerprintScriptBuilder {
                 };
               };
 
-              const origGetBCR = Element.prototype.getBoundingClientRect;
-              Element.prototype.getBoundingClientRect = function() {
+              const origGetBCR = win.Element.prototype.getBoundingClientRect;
+              win.Element.prototype.getBoundingClientRect = maskFn(function() {
                 return applyRectJitter(origGetBCR.apply(this, arguments));
-              };
-              const origGetCR = Element.prototype.getClientRects;
-              Element.prototype.getClientRects = function() {
+              }, 'getBoundingClientRect');
+
+              const origGetCR = win.Element.prototype.getClientRects;
+              win.Element.prototype.getClientRects = maskFn(function() {
                 const list = origGetCR.apply(this, arguments);
                 const out = [];
                 for (let i = 0; i < list.length; i++) {
@@ -274,20 +355,24 @@ object FingerprintScriptBuilder {
                 }
                 out.item = function(idx) { return out[idx] || null; };
                 return out;
-              };
+              }, 'getClientRects');
 
               // 9. Sensor Neutralization (DeviceMotion & DeviceOrientation)
               const blockedSensorEvents = new Set(['devicemotion', 'deviceorientation', 'deviceorientationabsolute']);
-              const origAddEventListener = EventTarget.prototype.addEventListener;
-              EventTarget.prototype.addEventListener = function(type, listener, options) {
+              const origAddEventListener = win.EventTarget.prototype.addEventListener;
+              win.EventTarget.prototype.addEventListener = maskFn(function(type, listener, options) {
                 if (typeof type === 'string' && blockedSensorEvents.has(type.toLowerCase())) {
                   return;
                 }
                 return origAddEventListener.apply(this, arguments);
-              };
+              }, 'addEventListener');
               ['ondevicemotion', 'ondeviceorientation', 'ondeviceorientationabsolute'].forEach((prop) => {
                 try {
-                  Object.defineProperty(window, prop, { get: () => null, set: () => {}, configurable: true });
+                  Object.defineProperty(win, prop, {
+                    get: maskFn(() => null, 'get ' + prop),
+                    set: maskFn(() => {}, 'set ' + prop),
+                    configurable: true
+                  });
                 } catch (_) {}
               });
 
@@ -301,10 +386,11 @@ object FingerprintScriptBuilder {
                 onchargingtimechange: null,
                 ondischargingtimechange: null,
                 onlevelchange: null,
-                addEventListener: function() {},
-                removeEventListener: function() {}
+                addEventListener: maskFn(function() {}, 'addEventListener'),
+                removeEventListener: maskFn(function() {}, 'removeEventListener')
               };
-              defineNav('getBattery', () => () => Promise.resolve(fakeBattery));
+              const spoofGetBattery = maskFn(() => Promise.resolve(fakeBattery), 'getBattery');
+              defineNav('getBattery', () => spoofGetBattery);
 
               // 11. MediaDevices Enumeration Spoofing
               const groupHex = (SEED >>> 0).toString(16).padStart(8, '0');
@@ -313,16 +399,21 @@ object FingerprintScriptBuilder {
                 { deviceId: '', kind: 'videoinput', label: '', groupId: 'grp_' + groupHex + '_v1', toJSON: function() { return this; } },
                 { deviceId: '', kind: 'audiooutput', label: '', groupId: 'grp_' + groupHex + '_o1', toJSON: function() { return this; } }
               ]);
-              if (navigator.mediaDevices) {
-                navigator.mediaDevices.enumerateDevices = () => Promise.resolve(fakeDevices);
+              if (win.navigator.mediaDevices) {
+                win.navigator.mediaDevices.enumerateDevices = maskFn(
+                  () => Promise.resolve(fakeDevices),
+                  'enumerateDevices'
+                );
                 if (BLOCK_MEDIA_CAPTURE) {
-                  navigator.mediaDevices.getUserMedia = () =>
-                    Promise.reject(new DOMException('Media capture blocked.', 'NotAllowedError'));
+                  win.navigator.mediaDevices.getUserMedia = maskFn(
+                    () => Promise.reject(new win.DOMException('Media capture blocked.', 'NotAllowedError')),
+                    'getUserMedia'
+                  );
                 }
               }
 
               // 12. Geolocation Spoofing
-              if (navigator.geolocation) {
+              if (win.navigator.geolocation) {
                 const spoofPos = () => ({
                   coords: {
                     latitude: SPOOF_LAT,
@@ -335,13 +426,13 @@ object FingerprintScriptBuilder {
                   },
                   timestamp: Date.now()
                 });
-                navigator.geolocation.getCurrentPosition = function(success) {
+                win.navigator.geolocation.getCurrentPosition = maskFn(function(success) {
                   if (typeof success === 'function') setTimeout(() => success(spoofPos()), 15);
-                };
-                navigator.geolocation.watchPosition = function(success) {
+                }, 'getCurrentPosition');
+                win.navigator.geolocation.watchPosition = maskFn(function(success) {
                   if (typeof success === 'function') setTimeout(() => success(spoofPos()), 15);
                   return 1;
-                };
+                }, 'watchPosition');
               }
         """.trimIndent()
     }
