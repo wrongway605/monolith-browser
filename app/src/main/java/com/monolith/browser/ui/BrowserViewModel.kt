@@ -5,10 +5,10 @@ import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.monolith.browser.data.BrowserProfile
+import com.monolith.browser.data.DevicePreset
 import com.monolith.browser.data.MonolithDatabase
 import com.monolith.browser.data.RegionPreset
 import com.monolith.browser.data.SecurityLevel
-import com.monolith.browser.data.UserAgentPreset
 import com.monolith.browser.engine.ProfileStorageIsolator
 import com.monolith.browser.engine.TrackingBlocker
 import kotlinx.coroutines.delay
@@ -73,8 +73,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         name = "Berlin Research",
                         categoryTag = "Work",
                         region = RegionPreset.GERMANY,
-                        uaPreset = UserAgentPreset.WINDOWS_CHROME,
-                        notes = "Isolated EU workspace fingerprint."
+                        devicePreset = DevicePreset.PIXEL_9_PRO,
+                        notes = "Isolated EU mobile profile with Pixel 9 Pro hardware."
                     )
                 )
                 profileDao.upsert(
@@ -82,8 +82,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         name = "NYC Personal",
                         categoryTag = "Personal",
                         region = RegionPreset.USA,
-                        uaPreset = UserAgentPreset.IPHONE_SAFARI,
-                        notes = "Mobile Safari profile on Eastern Time."
+                        devicePreset = DevicePreset.GALAXY_S24_ULTRA,
+                        notes = "Galaxy S24 Ultra fingerprint on Eastern Time."
                     )
                 )
                 profileDao.upsert(
@@ -91,8 +91,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         name = "Amsterdam Audit",
                         categoryTag = "Ops",
                         region = RegionPreset.NETHERLANDS,
-                        uaPreset = UserAgentPreset.ANDROID_CHROME,
-                        notes = "Standard mobile Chrome profile."
+                        devicePreset = DevicePreset.ONEPLUS_12,
+                        notes = "OnePlus 12 identity with NL locale and timezone."
                     )
                 )
             }
@@ -122,6 +122,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val previous = _uiState.value.activeProfile
             if (previous?.id != profile.id) {
                 isolator.switchProfile(previous, profile, webViewRef?.get())
+            } else {
+                isolator.applyProxyForProfile(profile)
             }
             _uiState.update {
                 it.copy(
@@ -145,6 +147,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             profileDao.upsert(profile)
             if (_uiState.value.activeProfile?.id == profile.id) {
+                isolator.applyProxyForProfile(profile)
                 _uiState.update { it.copy(activeProfile = profile) }
             }
         }
@@ -152,9 +155,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteProfile(profile: BrowserProfile) {
         viewModelScope.launch {
-            isolator.burnProfileData(profile, if (_uiState.value.activeProfile?.id == profile.id) webViewRef?.get() else null)
+            val isActive = _uiState.value.activeProfile?.id == profile.id
+            isolator.burnProfileData(profile, if (isActive) webViewRef?.get() else null)
+            if (isActive) {
+                isolator.clearProxy()
+            }
             profileDao.delete(profile)
-            if (_uiState.value.activeProfile?.id == profile.id) {
+            if (isActive) {
                 _uiState.update { it.copy(activeProfile = null, route = AppRoute.PROFILE_MANAGER) }
             }
         }
@@ -165,6 +172,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val active = _uiState.value.activeProfile
             if (active != null && (active.isBurner || _uiState.value.securityLevel == SecurityLevel.PARANOID)) {
                 isolator.burnProfileData(active, webViewRef?.get())
+                isolator.clearProxy()
             }
             _uiState.update { it.copy(route = AppRoute.PROFILE_MANAGER) }
         }
@@ -237,7 +245,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.isBurning) return
         viewModelScope.launch {
             _uiState.update { it.copy(isBurning = true) }
-            delay(380L) // Allow blur-out dissolve animation to complete
+            delay(380L)
             val active = _uiState.value.activeProfile
             isolator.burnProfileData(active, webViewRef?.get())
             webViewRef?.get()?.loadUrl("about:blank")
@@ -246,6 +254,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 BrowserProfile.createRandomBurner()
             } else {
                 active
+            }
+
+            if (nextProfile != null) {
+                isolator.applyProxyForProfile(nextProfile)
+            } else {
+                isolator.clearProxy()
             }
 
             _uiState.update {
