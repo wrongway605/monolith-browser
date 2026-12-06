@@ -13,8 +13,8 @@ android {
         applicationId = "com.monolith.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildFeatures {
@@ -41,15 +41,17 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
 
-    // AndroidX WebKit for document-start JS injection
+    // AndroidX WebKit: document-start JS, ProfileStore, ProxyController, скрытие X-Requested-With
     implementation("androidx.webkit:webkit:1.12.1")
 
-    // Networking for header spoofing & request interception
+    // OkHttp: оставляем только для кнопки Sync with IP (не для перехвата трафика WebView)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Room persistence for isolated profiles & cookie vault
+    // Room + SQLCipher (шифрование локальной базы профилей AES-256)
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
     ksp("androidx.room:room-compiler:$roomVersion")
+    implementation("net.zetetic:sqlcipher-android:4.6.1")
+    implementation("androidx.sqlite:sqlite-ktx:2.4.0")
 }
