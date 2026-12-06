@@ -17,14 +17,19 @@ data class ProfileProxyConfig(
     val host: String = "",
     val port: Int = 1080,
     val username: String = "",
-    val password: String = ""
+    val password: String = "",
+    val torBridge: String = ""
 ) {
+    val hasCustomTorBridge: Boolean
+        get() = torBridge.isNotBlank()
+
     companion object {
-        fun torOrbot() = ProfileProxyConfig(
+        fun torOrbot(bridge: String = "") = ProfileProxyConfig(
             mode = ProxyMode.TOR_ORBOT,
             type = ProxyType.SOCKS5,
             host = "127.0.0.1",
-            port = 9050
+            port = 9050,
+            torBridge = bridge.trim()
         )
     }
 }
