@@ -186,6 +186,7 @@ data class BrowserProfile(
     val proxyPort: Int = 1080,
     val proxyUsername: String = "",
     val proxyPassword: String = "",
+    val torBridge: String = "",
     val isBurner: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
 ) {
@@ -200,6 +201,9 @@ data class BrowserProfile(
         get() = runCatching { ProxyProtocol.valueOf(proxyProtocolName) }
             .getOrDefault(ProxyProtocol.SOCKS5)
 
+    val hasCustomTorBridge: Boolean
+        get() = torBridge.isNotBlank()
+
     val hasValidProxy: Boolean
         get() = proxyEnabled && (
             resolvedProxyProtocol == ProxyProtocol.TOR ||
@@ -209,6 +213,8 @@ data class BrowserProfile(
     val proxySummary: String
         get() = when {
             !proxyEnabled -> "Direct / System"
+            resolvedProxyProtocol == ProxyProtocol.TOR && hasCustomTorBridge ->
+                "Tor Bridge + Orbot (127.0.0.1:9050)"
             resolvedProxyProtocol == ProxyProtocol.TOR -> "Tor (Orbot 127.0.0.1:9050)"
             hasValidProxy -> "${resolvedProxyProtocol.label} ${proxyHost.trim()}:$proxyPort"
             else -> "Direct / System"
@@ -229,12 +235,32 @@ data class BrowserProfile(
     }
 
     companion object {
+        fun extractHostPortFromBridge(bridgeLine: String): Pair<String, Int>? {
+            val cleaned = bridgeLine.trim()
+            if (cleaned.isEmpty()) return null
+            val tokens = cleaned.split(Regex("\\s+"))
+            for (token in tokens) {
+                val hostPort = token.substringAfter("@", token)
+                val match = Regex("^([0-9]{1,3}(?:\\.[0-9]{1,3}){3}|\\[[^\]]+\\]|[A-Za-z0-9.-]+):([0-9]{1,5})$")
+                    .matchEntire(hostPort)
+                if (match != null) {
+                    val host = match.groupValues[1].removeSurrounding("[", "]")
+                    val port = match.groupValues[2].toIntOrNull()
+                    if (host.isNotBlank() && port != null && port in 1..65535) {
+                        return host to port
+                    }
+                }
+            }
+            return null
+        }
+
         fun fromPreset(
             name: String,
             categoryTag: String,
             region: RegionPreset,
             devicePreset: DevicePreset = DevicePreset.PIXEL_9_PRO,
             notes: String = "",
+            torBridge: String = "",
             isBurner: Boolean = false
         ): BrowserProfile = BrowserProfile(
             name = name,
@@ -258,6 +284,7 @@ data class BrowserProfile(
             batteryCharging = Random.nextBoolean(),
             latitude = region.latitude,
             longitude = region.longitude,
+            torBridge = torBridge,
             isBurner = isBurner
         )
 
