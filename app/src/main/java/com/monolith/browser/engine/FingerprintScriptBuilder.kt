@@ -86,6 +86,29 @@ object FingerprintScriptBuilder {
                     }, 'insertBefore');
                   }
 
+                  if (win.Element && win.Element.prototype) {
+                    ['append', 'prepend'].forEach((mName) => {
+                      const orig = win.Element.prototype[mName];
+                      if (!orig) return;
+                      win.Element.prototype[mName] = maskFn(function() {
+                        const res = orig.apply(this, arguments);
+                        for (let i = 0; i < arguments.length; i++) {
+                          patchNodeIframes(arguments[i]);
+                        }
+                        return res;
+                      }, mName);
+                    });
+
+                    if (win.Element.prototype.insertAdjacentElement) {
+                      const origIAE = win.Element.prototype.insertAdjacentElement;
+                      win.Element.prototype.insertAdjacentElement = maskFn(function(pos, el) {
+                        const res = origIAE.apply(this, arguments);
+                        patchNodeIframes(el);
+                        return res;
+                      }, 'insertAdjacentElement');
+                    }
+                  }
+
                   if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype) {
                     const cwDesc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
                     if (cwDesc && cwDesc.get) {
@@ -117,8 +140,7 @@ object FingerprintScriptBuilder {
             })();
         """.trimIndent()
     }
-
-    private fun buildIdentityAndDisplayScript(
+        private fun buildIdentityAndDisplayScript(
         profile: BrowserProfile,
         securityLevel: SecurityLevel
     ): String {
@@ -252,9 +274,22 @@ object FingerprintScriptBuilder {
                 });
               } catch (_) {}
 
-              // 3. Full Timezone, Date & Intl Overrides (DST-aware)
+              // 3. Full Timezone, Date & Intl Overrides (UTC-delta DST-aware)
+              const OrigDate = win.Date;
+              const origGetTzOff = OrigDate.prototype.getTimezoneOffset;
+              const origDateParse = OrigDate.parse;
               const OrigDTF = win.Intl.DateTimeFormat;
-              const offsetFmt = new OrigDTF('en-US', { timeZone: SPOOF_TZ, timeZoneName: 'shortOffset' });
+
+              const numPartsFmt = new OrigDTF('en-US', {
+                timeZone: SPOOF_TZ,
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit',
+                hourCycle: 'h23'
+              });
               const longTzFmt = new OrigDTF('en-US', { timeZone: SPOOF_TZ, timeZoneName: 'long' });
               const v8PartsFmt = new OrigDTF('en-US', {
                 timeZone: SPOOF_TZ,
@@ -272,19 +307,45 @@ object FingerprintScriptBuilder {
                 try {
                   const ts = dateObj.getTime();
                   if (Number.isNaN(ts)) return NaN;
-                  const part = offsetFmt.formatToParts(dateObj).find((p) => p.type === 'timeZoneName');
-                  if (part && part.value) {
-                    if (part.value === 'GMT' || part.value === 'UTC') return 0;
-                    const m = part.value.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
-                    if (m) {
-                      const sign = m[1] === '+' ? 1 : -1;
-                      const hrs = parseInt(m[2], 10);
-                      const mins = m[3] ? parseInt(m[3], 10) : 0;
-                      return -(sign * (hrs * 60 + mins));
-                    }
-                  }
-                } catch (_) {}
-                return SPOOF_TZ_OFFSET;
+                  const map = {};
+                  numPartsFmt.formatToParts(dateObj).forEach((p) => { map[p.type] = p.value; });
+                  const hr = map.hour === '24' ? 0 : parseInt(map.hour, 10);
+                  const asUtc = OrigDate.UTC(
+                    parseInt(map.year, 10),
+                    parseInt(map.month, 10) - 1,
+                    parseInt(map.day, 10),
+                    hr,
+                    parseInt(map.minute, 10),
+                    parseInt(map.second, 10)
+                  );
+                  const realSec = Math.floor(ts / 1000) * 1000;
+                  return Math.round((realSec - asUtc) / 60000);
+                } catch (_) {
+                  return SPOOF_TZ_OFFSET;
+                }
+              };
+
+              const isLocalDateString = (str) => {
+                if (typeof str !== 'string') return false;
+                const s = str.trim();
+                if (!s) return false;
+                if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+                if (/(Z|GMT|UTC|[+-]\d{2}:?\d{2})\s*$/i.test(s)) return false;
+                return true;
+              };
+
+              const shiftToSpoofTz = (d) => {
+                const ts = d.getTime();
+                if (Number.isNaN(ts)) return d;
+                const realOff = origGetTzOff.call(d);
+                const spoofOff = getSpoofOffset(d);
+                if (Number.isNaN(spoofOff)) return d;
+                const shifted = new OrigDate(ts + (spoofOff - realOff) * 60000);
+                const spoofOff2 = getSpoofOffset(shifted);
+                if (!Number.isNaN(spoofOff2) && spoofOff2 !== spoofOff) {
+                  return new OrigDate(ts + (spoofOff2 - realOff) * 60000);
+                }
+                return shifted;
               };
 
               const formatV8Date = (dateObj) => {
@@ -339,30 +400,37 @@ object FingerprintScriptBuilder {
               patchIntlCtor('DisplayNames', false);
               patchIntlCtor('Collator', false);
 
-              win.Date.prototype.getTimezoneOffset = maskFn(function() {
+              const origNumToLocale = win.Number.prototype.toLocaleString;
+              if (origNumToLocale) {
+                win.Number.prototype.toLocaleString = maskFn(function(locales, options) {
+                  return origNumToLocale.call(this, locales === undefined ? SPOOF_LOCALE : locales, options);
+                }, 'toLocaleString');
+              }
+
+              OrigDate.prototype.getTimezoneOffset = maskFn(function() {
                 return getSpoofOffset(this);
               }, 'getTimezoneOffset');
 
-              win.Date.prototype.toString = maskFn(function() {
+              OrigDate.prototype.toString = maskFn(function() {
                 if (Number.isNaN(this.getTime())) return 'Invalid Date';
                 const p = formatV8Date(this);
                 return p.dateStr + ' ' + p.timeStr;
               }, 'toString');
 
-              win.Date.prototype.toDateString = maskFn(function() {
+              OrigDate.prototype.toDateString = maskFn(function() {
                 if (Number.isNaN(this.getTime())) return 'Invalid Date';
                 return formatV8Date(this).dateStr;
               }, 'toDateString');
 
-              win.Date.prototype.toTimeString = maskFn(function() {
+              OrigDate.prototype.toTimeString = maskFn(function() {
                 if (Number.isNaN(this.getTime())) return 'Invalid Date';
                 return formatV8Date(this).timeStr;
               }, 'toTimeString');
 
               ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'].forEach((mName) => {
-                const orig = win.Date.prototype[mName];
+                const orig = OrigDate.prototype[mName];
                 if (!orig) return;
-                win.Date.prototype[mName] = maskFn(function(locales, options) {
+                OrigDate.prototype[mName] = maskFn(function(locales, options) {
                   const nextLoc = locales === undefined ? SPOOF_LOCALE : locales;
                   const nextOpts = (options && options.timeZone !== undefined)
                     ? options
@@ -370,6 +438,31 @@ object FingerprintScriptBuilder {
                   return orig.call(this, nextLoc, nextOpts);
                 }, mName);
               });
+
+              OrigDate.parse = maskFn(function(str) {
+                if (isLocalDateString(str)) {
+                  return shiftToSpoofTz(new OrigDate(str)).getTime();
+                }
+                return origDateParse.apply(OrigDate, arguments);
+              }, 'parse');
+
+              const PatchedDate = new Proxy(OrigDate, {
+                construct(target, args, newTarget) {
+                  const nt = newTarget === PatchedDate ? target : newTarget;
+                  if (args.length >= 2) {
+                    return shiftToSpoofTz(Reflect.construct(target, args, nt));
+                  }
+                  if (args.length === 1 && isLocalDateString(args[0])) {
+                    return shiftToSpoofTz(Reflect.construct(target, args, nt));
+                  }
+                  return Reflect.construct(target, args, nt);
+                },
+                apply() {
+                  return new OrigDate().toString();
+                }
+              });
+              spoofedFns.set(PatchedDate, 'function Date() { [native code] }');
+              win.Date = PatchedDate;
 
               // 4. Strict WebRTC Block Across ALL Security Levels
               const blockedRtc = maskFn(function() {
@@ -384,8 +477,8 @@ object FingerprintScriptBuilder {
                 } catch (_) {}
               });
         """.trimIndent()
-    }
-        private fun buildAntiLinkingHardwareScript(profile: BrowserProfile): String {
+        }
+            private fun buildAntiLinkingHardwareScript(profile: BrowserProfile): String {
         val device = profile.resolvedDevicePreset
         val jsVendor = JSONObject.quote(device.webGlVendor)
         val jsRenderer = JSONObject.quote(device.webGlRenderer)
@@ -614,11 +707,17 @@ object FingerprintScriptBuilder {
                   'const ub=Object.freeze([{brand:"Google Chrome",version:CMAJ},{brand:"Chromium",version:CMAJ},{brand:"Not_A Brand",version:"24"}]);',
                   'const ufb=Object.freeze([{brand:"Google Chrome",version:CFULL},{brand:"Chromium",version:CFULL},{brand:"Not_A Brand",version:"24.0.0.0"}]);',
                   'dn("userAgentData",{brands:ub,mobile:true,platform:"Android",getHighEntropyValues:()=>Promise.resolve({brands:ub,mobile:true,platform:"Android",platformVersion:PVER,model:MODEL,architecture:"",bitness:"",uaFullVersion:CFULL,fullVersionList:ufb,wow64:false}),toJSON:()=>({brands:ub,mobile:true,platform:"Android"})});',
-                  'self.Date.prototype.getTimezoneOffset=function(){return OFF;};',
-                  'const ODTF=self.Intl.DateTimeFormat;',
-                  'self.Intl.DateTimeFormat=new Proxy(ODTF,{construct(t,a,nt){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;if(!n[1]||n[1].timeZone===undefined)n[1]=Object.assign({},n[1]||{},{timeZone:TZ});return Reflect.construct(t,n,t);},apply(t,th,a){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;if(!n[1]||n[1].timeZone===undefined)n[1]=Object.assign({},n[1]||{},{timeZone:TZ});return Reflect.apply(t,th,n);}});',
-                  'const ONF=self.Intl.NumberFormat;',
-                  'self.Intl.NumberFormat=new Proxy(ONF,{construct(t,a){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;return Reflect.construct(t,n,t);},apply(t,th,a){const n=Array.from(a);if(n[0]===undefined)n[0]=LOC;return Reflect.apply(t,th,n);}});',
+                  'const OD=self.Date;const ogto=OD.prototype.getTimezoneOffset;const odp=OD.parse;const ODTF=self.Intl.DateTimeFormat;',
+                  'const nf=new ODTF("en-US",{timeZone:TZ,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});',
+                  'const gso=(d)=>{try{const ts=d.getTime();if(Number.isNaN(ts))return NaN;const m={};nf.formatToParts(d).forEach(p=>{m[p.type]=p.value;});const h=m.hour==="24"?0:parseInt(m.hour,10);const au=OD.UTC(parseInt(m.year,10),parseInt(m.month,10)-1,parseInt(m.day,10),h,parseInt(m.minute,10),parseInt(m.second,10));return Math.round((Math.floor(ts/1000)*1000-au)/60000);}catch(_){return OFF;}};',
+                  'const ild=(s)=>{if(typeof s!=="string")return false;const t=s.trim();if(!t||/^\\d{4}-\\d{2}-\\d{2}$/.test(t)||/(Z|GMT|UTC|[+-]\\d{2}:?\\d{2})\\s*$/i.test(t))return false;return true;};',
+                  'const sh=(d)=>{const ts=d.getTime();if(Number.isNaN(ts))return d;const ro=ogto.call(d),so=gso(d);if(Number.isNaN(so))return d;const d2=new OD(ts+(so-ro)*60000);const so2=gso(d2);return(!Number.isNaN(so2)&&so2!==so)?new OD(ts+(so2-ro)*60000):d2;};',
+                  'OD.prototype.getTimezoneOffset=function(){return gso(this);};',
+                  'OD.parse=function(s){return ild(s)?sh(new OD(s)).getTime():odp.apply(OD,arguments);};',
+                  'self.Date=new Proxy(OD,{construct(t,a,nt){const target=nt===self.Date?t:nt;if(a.length>=2||(a.length===1&&ild(a[0])))return sh(Reflect.construct(t,a,target));return Reflect.construct(t,a,target);}});',
+                  'const pi=(n,ft)=>{const O=self.Intl&&self.Intl[n];if(!O)return;const fa=(a)=>{const x=Array.from(a);if(x[0]===undefined)x[0]=LOC;if(ft&&(!x[1]||x[1].timeZone===undefined))x[1]=Object.assign({},x[1]||{},{timeZone:TZ});return x;};self.Intl[n]=new Proxy(O,{construct(t,a){return Reflect.construct(t,fa(a),t);},apply(t,th,a){return Reflect.apply(t,th,fa(a));}});};',
+                  'pi("DateTimeFormat",true);pi("NumberFormat",false);pi("RelativeTimeFormat",false);pi("ListFormat",false);pi("PluralRules",false);pi("DisplayNames",false);pi("Collator",false);',
+                  'const onl=self.Number.prototype.toLocaleString;if(onl){self.Number.prototype.toLocaleString=function(l,o){return onl.call(this,l===undefined?LOC:l,o);};}',
                   'const pw=(p)=>{if(!p||!p.getParameter)return;const o=p.getParameter;p.getParameter=function(x){if(x===37445)return VEND;if(x===37446)return REND;return o.apply(this,arguments);};};',
                   'if(typeof WebGLRenderingContext!=="undefined")pw(WebGLRenderingContext.prototype);',
                   'if(typeof WebGL2RenderingContext!=="undefined")pw(WebGL2RenderingContext.prototype);',
